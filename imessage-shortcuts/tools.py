@@ -7,12 +7,18 @@ import json
 from typing import Any
 
 from gateway.platforms._shared import get_scoped_secret
+from gateway.session_context import get_session_env
 from hermes_constants import get_hermes_home
 
-from . import household, imsg
+from . import held_texts, household, imsg
 from .handles import ALLOW_LIST_RELATIVE_PATH
 from .household import FUNCTION_URL_RELATIVE_PATH
 
+MESSAGE_ID_VARIABLE = "HERMES_SESSION_MESSAGE_ID"  # the gateway binds it for each turn
+NOT_HELD_SUMMARY = (
+    "Not forwarded: the text Zack sent for this turn is not held, so his words cannot be posted. "
+    "Another text may have come in after it; ask him to send the command again on its own."
+)
 TOOL_NAME = "household_forward"
 TOOLSET = "imessage_shortcuts"
 DESCRIPTION = (
@@ -38,11 +44,19 @@ def forward_settings() -> household.ForwardSettings:
     )
 
 
-def household_forward(args: dict, **_: Any) -> str:
-    """Tool handler: forward `command` and report, as JSON, whether the answer was delivered."""
-    command = str(args.get("command", ""))
+def household_forward(_arguments: dict, **_: Any) -> str:
+    """Tool handler: forward the text Zack sent this turn; report, as JSON, whether the answer was delivered.
+
+    The model's `command` is never posted (Issue #32): the text is the one the listener took,
+    found by the turn's message id, and with none held the forward refuses rather than fall
+    back to the model's copy. `command` stays in the schema so the cached prompt's bytes do not
+    change.
+    """
+    text = held_texts.LATEST_TEXTS.text_for(get_session_env(MESSAGE_ID_VARIABLE, ""))
+    if text is None:
+        return json.dumps({"delivered": False, "summary": NOT_HELD_SUMMARY})
     try:
-        outcome = household.forward_household_command(command, forward_settings())
+        outcome = household.forward_household_command(text, forward_settings())
     except (household.ForwardError, imsg.ImsgMissingError) as error:
         return json.dumps({"delivered": False, "summary": f"Not forwarded: {error}"})
     return json.dumps({"delivered": outcome.delivered, "status": outcome.status, "summary": outcome.summary})
