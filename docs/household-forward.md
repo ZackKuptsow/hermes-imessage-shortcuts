@@ -12,6 +12,15 @@ carry the other person's data; the tool reports only whether it was delivered. T
 contract is `POST /` with a JSON body of `sender`, `sent_at` and `text` and the secret in
 `X-Household-Assistant-Secret`. `bin/household-forward` is the same forward from a terminal.
 
+When the model calls the tool, the plugin posts the text the listener took for that turn, never
+the model's `command`: a model once shortened `my todo ...` to `todo ...`, which put a private
+to-do on the shared list. The listener holds each sender's latest text under the message id the
+gateway binds for its turn, and the tool looks the text up by that id. When it finds none (the
+turn did not start from a text, or another text from the same sender came in after it, which
+Hermes can fold into the running turn), the tool answers `Not forwarded` and posts nothing, so
+the command has to be sent again on its own. The `command` parameter stays in the tool's schema,
+unused, so the cached prompt does not change.
+
 A text that is exactly one of the service's fixed phrases does not reach the model (smart-home
 ADR 0037): `OTIS`, `STOP`, `help` or `help <topic>`, `list`, `todos`, `my todos`, `reminders`,
 `digest`, `digest off`, `done`, `done <number>`, `done shopping`, and `remove reminder <number>`
