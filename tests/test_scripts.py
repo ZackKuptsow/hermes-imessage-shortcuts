@@ -30,6 +30,7 @@ HOUSEHOLD_ANSWER = "Added oat milk. The list: oat milk, her prescription refill.
 HOUSEHOLD_SECRET = "h" * 64
 IMSG_NOT_STARTED = '{"status":"error","disposition":"not_started"}'
 SENT_AT = "2026-10-27T13:14:05-04:00"
+NOT_UTF8 = b"\xff\xfe"  # 0xff cannot begin a UTF-8 character
 UNREADABLE_ANSWER = HOUSEHOLD_ANSWER.encode() + b"\xff"  # 0xff cannot begin a UTF-8 character
 
 
@@ -106,6 +107,14 @@ class ImessageReplyTest(ScriptTest):
         completed = self.run_script("imessage-reply", "hi")
         self.assertEqual((completed.returncode, self.imsg_calls()), (2, []))
 
+    def test_a_not_utf8_file_as_the_allow_list_is_refused_without_a_traceback(self):
+        (self.home / "data/imessage/zack-handles.txt").write_bytes(NOT_UTF8 + ZACK_PHONE.encode() + b"\n")
+        completed = self.run_script("imessage-reply", "the build is green")
+        self.assertEqual((completed.returncode, self.imsg_calls()), (2, []))
+        self.assertIn("it is not UTF-8", completed.stderr)
+        self.assertNotIn("Traceback", completed.stderr)
+        self.assertNotIn(ZACK_PHONE, completed.stdout + completed.stderr)
+
 
 class HouseholdForwardTest(ScriptTest):
     def test_without_the_functions_url_nothing_is_attempted(self):
@@ -114,6 +123,24 @@ class HouseholdForwardTest(ScriptTest):
         self.assertEqual((completed.returncode, self.imsg_calls()), (2, []))
         self.assertIn("Not forwarded", completed.stderr)
         self.assertNotIn("oat milk", completed.stdout + completed.stderr)
+
+    def test_with_a_not_utf8_file_as_the_allow_list_nothing_is_attempted(self):
+        (self.home / "data/imessage/zack-handles.txt").write_bytes(NOT_UTF8 + ZACK_PHONE.encode() + b"\n")
+        (self.home / "data/imessage/household-function-url").write_text(f"{FUNCTION_URL}\n")
+        self.assert_refused_before_anything_is_attempted(self.run_script("household-forward", "add oat milk"))
+
+    def test_with_a_not_utf8_file_as_the_functions_url_nothing_is_attempted(self):
+        self.allow(ZACK_PHONE)
+        (self.home / "data/imessage/household-function-url").write_bytes(NOT_UTF8 + FUNCTION_URL.encode() + b"\n")
+        self.assert_refused_before_anything_is_attempted(self.run_script("household-forward", "add oat milk"))
+
+    def assert_refused_before_anything_is_attempted(self, completed: subprocess.CompletedProcess[str]) -> None:
+        self.assertEqual((completed.returncode, self.imsg_calls()), (2, []))
+        self.assertIn("Not forwarded", completed.stderr)
+        self.assertIn("it is not UTF-8", completed.stderr)
+        self.assertNotIn("Traceback", completed.stderr)
+        for leaked in ("oat milk", ZACK_PHONE, FUNCTION_URL):
+            self.assertNotIn(leaked, completed.stdout + completed.stderr)
 
 
 def load_script(name: str) -> ModuleType:

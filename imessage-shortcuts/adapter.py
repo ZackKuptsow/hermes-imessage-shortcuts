@@ -417,7 +417,7 @@ class ImessageShortcutsAdapter(BasePlatformAdapter):
             await self.handle_message(event)
             return
         except Exception as error:  # noqa: BLE001 -- nothing awaits this task, so a raise would lose the text silently
-            # The type alone: a UnicodeDecodeError holds the whole answer.
+            # The type alone: an error's text can hold whatever it was given.
             logger.error(f"{LOG_PREFIX} a routed fixed phrase failed: {type(error).__name__}")
             await self._send_text(settings, sender, ROUTED_FAILURE_TEXT)
             return

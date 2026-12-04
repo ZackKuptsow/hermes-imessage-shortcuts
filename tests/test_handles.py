@@ -10,6 +10,8 @@ from support import ZACK_EMAIL, ZACK_PHONE, plugin_module, write_allow_list
 
 handles = plugin_module("handles")
 
+NOT_UTF8 = b"\xff\xfe"  # 0xff cannot begin a UTF-8 character
+
 
 class CanonicalHandleTest(unittest.TestCase):
     def test_phone_numbers_in_any_written_form_reach_one_form(self):
@@ -59,6 +61,19 @@ class ReadAllowedHandlesTest(unittest.TestCase):
             handles.read_allowed_handles(path)
         self.assertIn("line 2", str(raised.exception))
         self.assertNotIn("Partner", str(raised.exception))
+
+    def test_a_not_utf8_file_is_refused_unchained_and_quoting_nothing_of_it(self):
+        path = self.directory / "zack-handles.txt"
+        path.write_bytes(NOT_UTF8 + ZACK_PHONE.encode() + b"\n")
+        with self.assertRaises(handles.AllowListError) as raised:
+            handles.read_allowed_handles(path)
+        message = str(raised.exception)
+        self.assertEqual(message, f"cannot read the allow list {path}: it is not UTF-8")
+        self.assertNotIn(ZACK_PHONE, message)
+        self.assertNotIn("0xff", message)
+        # A chained UnicodeDecodeError would carry the whole file, the handle included, in its `object`.
+        self.assertIsNone(raised.exception.__cause__)
+        self.assertTrue(raised.exception.__suppress_context__)
 
 
 class FirstPhoneNumberTest(unittest.TestCase):
