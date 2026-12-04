@@ -113,7 +113,9 @@ def post_command(
         with opener(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:  # type: ignore[attr-defined]
             return response.status, response.read().decode("utf-8")
     except urllib.error.HTTPError as error:
-        return error.code, ""
+        # The error holds the response open; the body is not wanted, so close it now.
+        with error:
+            return error.code, ""
 
 
 def now_iso8601() -> str:
