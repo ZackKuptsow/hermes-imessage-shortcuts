@@ -63,7 +63,7 @@ from gateway.platforms.helpers import MessageDeduplicator, send_chunks, strip_ma
 from hermes_cli.config import get_config_path
 from hermes_constants import get_hermes_home
 
-from . import allowed_toolsets, fixed_phrases, handles, household, imsg, inbound, question_text
+from . import allowed_toolsets, fixed_phrases, handles, held_texts, household, imsg, inbound, question_text
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8645
@@ -385,6 +385,8 @@ class ImessageShortcutsAdapter(BasePlatformAdapter):
         if self._deduplicator.is_duplicate(posted.key()):
             return dropped_response(DropReason.DUPLICATE)
         message_id = posted.key()[:16]
+        # household_forward posts this text, found by the id the gateway binds for its turn.
+        held_texts.LATEST_TEXTS.hold(sender, message_id, posted.text)
         source = self.build_source(chat_id=sender, chat_name="iMessage", chat_type="dm", user_id=sender,
                                    user_name="Zack", message_id=message_id)
         event = MessageEvent(text=posted.text, message_type=MessageType.TEXT, source=source, message_id=message_id)
