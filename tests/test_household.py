@@ -3,12 +3,14 @@ of it reported back."""
 
 from __future__ import annotations
 
+import gc
 import json
 import tempfile
 import threading
 import unittest
 import urllib.error
 import urllib.request
+import warnings
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -126,6 +128,17 @@ class ForwardTest(unittest.TestCase):
         outcome = self.forward()
         self.assertEqual((outcome.delivered, outcome.nothing_to_send, self.imsg_run.calls), (False, False, []))
         self.assertIn("403", outcome.summary)
+
+    def test_a_refused_forward_leaves_nothing_open(self):
+        # urllib hands a refusal back as an HTTPError holding the response open until it is closed.
+        StubFunction.answer_status = 403
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", ResourceWarning)
+            outcome = self.forward()
+            gc.collect()
+        self.assertEqual(outcome.status, 403)
+        leaks = [str(warning.message) for warning in caught if issubclass(warning.category, ResourceWarning)]
+        self.assertEqual(leaks, [])
 
     def test_a_failed_send_reports_imsgs_disposition_without_the_answer(self):
         self.imsg_run = RecordingRun(stdout='{"status":"error","disposition":"may_have_completed"}', returncode=1)
