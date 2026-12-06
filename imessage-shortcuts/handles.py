@@ -30,7 +30,7 @@ class InvalidHandleError(ValueError):
 
 
 class AllowListError(ValueError):
-    """The allow-list file is missing, empty, or holds a line that is not a handle."""
+    """The allow-list file is missing, not UTF-8, empty, or holds a line that is not a handle."""
 
 
 def canonical_handle(handle: str) -> str:
@@ -66,13 +66,16 @@ def read_allowed_handles(path: Path) -> tuple[str, ...]:
     Returns the canonical handles in file order, without duplicates.
 
     Raises:
-        AllowListError: the file is missing or unreadable, holds no handle, or a line is
-            not a handle. The message names the line number, never the line.
+        AllowListError: the file is missing, unreadable or not UTF-8, holds no handle, or a
+            line is not a handle. The message names the line number, never the line.
     """
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
     except OSError as error:
         raise AllowListError(f"cannot read the allow list {path}: {error.strerror}") from error
+    except UnicodeDecodeError:
+        # Unchained: the decode error's `object` is the whole file, every handle included.
+        raise AllowListError(f"cannot read the allow list {path}: it is not UTF-8") from None
     handles: list[str] = []
     for line_number, line in enumerate(lines, start=1):
         entry = line.strip()
