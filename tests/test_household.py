@@ -3,12 +3,14 @@ of it reported back."""
 
 from __future__ import annotations
 
+import gc
 import json
 import tempfile
 import threading
 import unittest
 import urllib.error
 import urllib.request
+import warnings
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -29,6 +31,7 @@ COMMAND = "add oat milk"
 HOUSEHOLD_SECRET = "h" * 64
 SENT_AT = "2026-10-27T13:14:05-04:00"
 FUNCTION_URL = "https://function.example.invalid/"
+NOT_UTF8 = b"\xff\xfe"  # 0xff cannot begin a UTF-8 character
 UNREADABLE_ANSWER = b"oat milk\xff"  # 0xff cannot begin a UTF-8 character
 
 
@@ -126,6 +129,17 @@ class ForwardTest(unittest.TestCase):
         self.assertEqual((outcome.delivered, outcome.nothing_to_send, self.imsg_run.calls), (False, False, []))
         self.assertIn("403", outcome.summary)
 
+    def test_a_refused_forward_leaves_nothing_open(self):
+        # urllib hands a refusal back as an HTTPError holding the response open until it is closed.
+        StubFunction.answer_status = 403
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", ResourceWarning)
+            outcome = self.forward()
+            gc.collect()
+        self.assertEqual(outcome.status, 403)
+        leaks = [str(warning.message) for warning in caught if issubclass(warning.category, ResourceWarning)]
+        self.assertEqual(leaks, [])
+
     def test_a_failed_send_reports_imsgs_disposition_without_the_answer(self):
         self.imsg_run = RecordingRun(stdout='{"status":"error","disposition":"may_have_completed"}', returncode=1)
         outcome = self.forward()
@@ -208,6 +222,17 @@ class ReadFunctionUrlTest(unittest.TestCase):
     def test_a_missing_file_is_refused(self):
         with self.assertRaises(household.ForwardError):
             household.read_function_url(self.path)
+
+    def test_a_not_utf8_file_is_refused_unchained_and_quoting_nothing_of_it(self):
+        self.path.write_bytes(NOT_UTF8 + FUNCTION_URL.encode() + b"\n")
+        with self.assertRaises(household.ForwardError) as raised:
+            household.read_function_url(self.path)
+        message = str(raised.exception)
+        self.assertEqual(message, f"cannot read the function's URL from {self.path}: it is not UTF-8")
+        self.assertNotIn(FUNCTION_URL, message)
+        self.assertNotIn("0xff", message)
+        self.assertIsNone(raised.exception.__cause__)
+        self.assertTrue(raised.exception.__suppress_context__)
 
 
 class ReadHouseholdSecretTest(unittest.TestCase):

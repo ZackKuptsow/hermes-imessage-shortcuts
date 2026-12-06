@@ -38,7 +38,7 @@ URL_SCHEME = "https://"
 
 
 class ForwardError(Exception):
-    """The forward could not be attempted: a missing secret, URL or allow list."""
+    """The forward could not be attempted: a missing secret, a URL or allow list missing or not UTF-8."""
 
 
 @dataclass(frozen=True)
@@ -79,12 +79,15 @@ def read_function_url(path: Path) -> str:
     """The inbound function's URL, one line in *path*.
 
     Raises:
-        ForwardError: the file is missing, or its line is not an https URL.
+        ForwardError: the file is missing or not UTF-8, or its line is not an https URL.
     """
     try:
         url = path.read_text(encoding="utf-8").strip()
     except OSError as error:
         raise ForwardError(f"cannot read the function's URL from {path}: {error.strerror}") from error
+    except UnicodeDecodeError:
+        # Unchained: the decode error's `object` is the whole file.
+        raise ForwardError(f"cannot read the function's URL from {path}: it is not UTF-8") from None
     if not url.startswith(URL_SCHEME) or any(character.isspace() for character in url):
         raise ForwardError(f"{path} does not hold one https URL")
     return url if url.endswith("/") else f"{url}/"
@@ -113,7 +116,9 @@ def post_command(
         with opener(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:  # type: ignore[attr-defined]
             return response.status, response.read().decode("utf-8")
     except urllib.error.HTTPError as error:
-        return error.code, ""
+        # The error holds the response open; the body is not wanted, so close it now.
+        with error:
+            return error.code, ""
 
 
 def now_iso8601() -> str:
@@ -141,7 +146,8 @@ def forward_household_command(
     """Post *text* to the function as Zack, and send any answer to his phone.
 
     Raises:
-        ForwardError: the allow list, the URL or the secret is missing. Nothing was sent.
+        ForwardError: the allow list, the URL or the secret is missing, or the allow list or
+            the URL's file is not UTF-8. Nothing was sent.
     """
     if not text.strip():
         raise ForwardError("there is no command to forward")

@@ -169,6 +169,16 @@ class FixedPhraseRoutingTest(AdapterHarness):
         self.assertEqual(self.sent_texts(), [])
         self.assertNotIn(PHRASE, "\n".join(logs.output))
 
+    async def test_with_a_not_utf8_file_as_the_function_url_the_phrase_goes_to_the_gateway(self):
+        self.url_file.write_bytes(b"\xff\xfe" + FUNCTION_URL.encode() + b"\n")  # 0xff cannot begin a UTF-8 character
+        adapter = await self.start_adapter()
+        with self.assertLogs(level="WARNING") as logs:
+            await self.post_and_settle(adapter, self.message(text=PHRASE))
+        self.assertEqual(adapter.handle_message.await_args.args[0].text, PHRASE)
+        self.assertEqual(self.function_requests, [])
+        self.assertEqual(self.sent_texts(), [])
+        self.assertIn("it is not UTF-8", "\n".join(logs.output))
+
     async def test_with_no_keychain_item_the_phrase_goes_to_the_gateway(self):
         def no_item() -> str:
             raise self.household.ForwardError("the login Keychain has no item")

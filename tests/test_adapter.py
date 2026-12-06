@@ -312,6 +312,17 @@ class AdapterTest(AdapterHarness):
         refusal = (adapter._fatal_error_code, adapter._fatal_error_retryable)
         self.assertEqual(refusal, ("imessage_shortcuts_refused", False))
 
+    async def test_with_a_not_utf8_file_as_the_allow_list_connect_refuses_rather_than_retrying(self):
+        (self.home / "data/imessage/zack-handles.txt").write_bytes(b"\xff\xfe" + ZACK_PHONE.encode() + b"\n")
+        with self.assertRaisesRegex(self.adapter_module.StartupRefusedError, "it is not UTF-8") as raised:
+            self.adapter_module.read_startup_settings()
+        self.assertNotIn(ZACK_PHONE, str(raised.exception))
+        adapter = self.adapter_module.ImessageShortcutsAdapter(self.platform_config())
+        self.assertFalse(await adapter.connect())
+        refusal = (adapter._fatal_error_code, adapter._fatal_error_retryable)
+        self.assertEqual(refusal, ("imessage_shortcuts_refused", False))
+        self.assertIsNone(adapter._runner)
+
     async def test_with_a_widened_list_connect_fails_and_nothing_listens(self):
         self.write_settings(self.home, ["imessage_shortcuts", "memory", "file"])
         adapter = self.adapter_module.ImessageShortcutsAdapter(self.platform_config())
