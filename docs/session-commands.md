@@ -33,6 +33,54 @@ That turns on the texting half. A session is switched on at the Mac, in the sess
 by the `imessage-questions` plugin of the profile that runs it, which posts the events below.
 A text can never switch a session on.
 
+## Switching a session on
+
+In the session, at the Mac (the CLI, the TUI or Desktop, each a session the gateway hosts),
+type `/text on`. The `imessage-questions` plugin must be enabled in the profile that runs the
+session, with its question secret ([Questions from your other
+sessions](../README.md#questions-from-your-other-sessions-optional)). The plugin posts
+`session_on` with the session's id, its profile and its workspace folder's name, and switches
+the session on only when the listener answers `202`. `/text off` posts `session_off` and
+switches the session off whatever the listener answers, and `/text` alone says which it is.
+The plugin keeps the switched-on sessions in memory: a gateway restart switches every one off,
+on both sides.
+
+What each reply says (one line, naming the state and the listener's status and nothing else):
+
+| Typed | Reply |
+|---|---|
+| `/text on`, taken | `Texts are on for this session.` |
+| `/text on`, a `404` | `Texts stay off for this session: session control is off in the texting profile (the listener answered 404).` |
+| `/text on`, any other status | `Texts stay off for this session: the listener answered 409.` (its status) |
+| `/text on`, no answer | `Texts stay off for this session: the listener could not be reached.` |
+| `/text on`, the plugin's settings refused | `Texts stay off for this session: this profile's imessage-questions settings were refused, and the log says why.` |
+| `/text on` in a chat on a messaging platform, or the classic CLI | `Texts stay off: only a session at the Mac (CLI, TUI or Desktop) can be switched on.` |
+| `/text off` | `Texts are off for this session (the listener answered 202).` (its status), or `(the listener could not be reached)`, or `(the listener was not told: this profile's imessage-questions settings were refused)` |
+| `/text` | `Texts are on for this session.` or `Texts are off for this session.` |
+| anything else | `Type /text on, /text off, or /text alone for this session's state.` |
+
+`/text on` typed again posts again; an answer other than `202` then switches the session off.
+
+While a session is switched on, each question it stops to ask (Hermes's `clarify`) and each
+command it waits to have approved is posted as `prompt_opened` at once, with the text Hermes
+redacted for its plugins, and `prompt_closed` follows when the wait ends, however it ends. The
+posts run on a worker thread of the plugin's, so the session never waits on the listener, and
+a prompt's close always follows its open. A password prompt is never posted. Its question is
+not also texted after the delay. When the session ends (Hermes's `on_session_finalize`), or
+the plugin unloads, the plugin posts `session_off` for it. A failed post is logged by its
+status or its error's type, and nothing the plugin logs or replies names the session, its
+label, a question, a command or the secret.
+
+A session that is not switched on behaves as it did before session commands: its unanswered
+question is texted after the delay through `/imessage/question`, saying to answer at the Mac,
+an approval stays on the Mac, and no session event is posted for it.
+
+A session is known by the id Hermes hands both the command and the prompt hooks. When Hermes
+compresses a long session's context, that id moves to the new transcript (read in Hermes's
+source, never run): the session's later prompts then take the delayed route above, as if it
+were off, until `/text on` is typed again, and the old id stays on the listener's board until
+the gateway restarts.
+
 ## What a text can do
 
 The first token must be `/s` exactly (`/sx`, `/status` and `/steer` are not session
@@ -129,7 +177,9 @@ gateway, never run against a real one:
   profile's plugin, for another profile, without blocking the gateway;
 - that the plugin's attach, closed when it is done, never leaves a session without a viewer
   to be closed (Hermes arms its orphan close when the last viewer drops);
-- the `imessage-questions` half: switching a session on, and whether Hermes tells that plugin
-  about every prompt a gateway-hosted session opens.
+- the `imessage-questions` half: that `/text` reaches a session the gateway hosts with the
+  session's id (read in Hermes's source, never typed in a real session), that Hermes fires
+  the human-input hooks for every prompt such a session opens, with that same id, and that
+  `on_session_finalize` reaches the plugin when such a session closes.
 
 Each is settled by one live trial at the Mac, which Issue #36 keeps as its own step.

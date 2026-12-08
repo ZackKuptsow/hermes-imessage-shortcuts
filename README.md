@@ -75,7 +75,9 @@ Hermes tells its plugins when a session starts waiting on a person and when the 
 and cancels it on the second. A question still unanswered when the timer fires is posted to
 the listener, which texts it to the first handle on the allow list with the name of the
 session's workspace folder. Only a question travels this way, never an approval's command or
-a password prompt, and the texting profile's model sees none of it.
+a password prompt, and the texting profile's model sees none of it. A session you switch on
+with `/text on` (below, off by default) skips the timer: its question, and its approval's
+command, are texted at once.
 
 ## What you need
 
@@ -191,12 +193,14 @@ settings `host` and `port` follow the listener's if you moved it off `127.0.0.1:
 ### Answering a session by text (off by default)
 
 With `IMESSAGE_SHORTCUTS_SESSION_CONTROL=on` beside the question secret in the texting
-profile, a session switched on at the Mac has its question or approval request texted with a
-number, and a reply such as `/s 3 use main`, `/s 4 yes` or `/s stop 2` answers it, approves
-it once, denies it or stops the session, without either model seeing the text. While it is
-off, everything above holds: a reply by text never reaches a session. It has not yet run
-against a real gateway. [docs/session-commands.md](docs/session-commands.md) has the commands,
-what a text cannot do, and what is not proven.
+profile, type `/text on` in a session at the Mac (the CLI, the TUI or Desktop) to switch it
+on. Its question or approval request is then texted at once with a number, and a reply such
+as `/s 3 use main`, `/s 4 yes` or `/s stop 2` answers it, approves it once, denies it or stops
+the session, without either model seeing the text. `/text off` switches it off, and a session
+never switched on keeps everything above: its question is texted after the delay, and a reply
+by text never reaches it. It has not yet run against a real gateway.
+[docs/session-commands.md](docs/session-commands.md) has the commands, the replies `/text`
+gives, what a text cannot do, and what is not proven.
 
 ### What is not here
 
@@ -217,7 +221,8 @@ adapter refuses to run if a setting or a Hermes upgrade would widen that.
 
 The question route has a secret of its own, so the profile that asks holds no key that posts
 a text as you or sends to a handle it names: it can have one question texted to the first
-handle on the allow list, and nothing else. A question's words do leave the Mac, through
+handle on the allow list, and with session control on, a switched-on session's prompts too,
+and nothing else. A question's words, and an approval's command, do leave the Mac, through
 Apple, like any iMessage.
 
 The whole model is in [docs/security.md](docs/security.md), and every status code in
@@ -239,7 +244,7 @@ The optional tool, and the fixed phrases that go around the model, are in
 | Path | What it is |
 |---|---|
 | `imessage-shortcuts/` | the plugin: `adapter.py` (the loopback listener, `POST /imessage` for texts and `POST /imessage/send` for a text out without the model, each `204` saying why in `X-Imessage-Dropped`, and the replies), `handles.py` (canonical handles and the allow list), `allowed_toolsets.py` (the closed list of toolsets a text may reach), `inbound.py` (the request's shape), `imsg.py` (finding and calling imsg), `household.py` and `tools.py` (the optional forward), `fixed_phrases.py` (the texts that go to the household service around the model), `registration.py`, `plugin.yaml` |
-| `imessage-questions/` | the second plugin, for the profile whose sessions ask: `asking.py` (the two hooks around a session's wait on a person), `waiting.py` (one timer per unanswered question), `listener_client.py` (the post to `/imessage/question`, with no proxy and no redirect), `settings.py` (the secret, the delay and the listener's address, each checked) |
+| `imessage-questions/` | the second plugin, for the profile whose sessions ask: `asking.py` (the two hooks around a session's wait on a person), `waiting.py` (one timer per unanswered question), `text_command.py` (`/text on`, `/text off` and `/text`, typed in a session), `switched_on.py` (the switched-on sessions, in memory), `session_hooks.py` (a switched-on session's prompts and its end, posted as session events; every other session to `asking.py`), `session_events.py` (the events' bodies), `event_worker.py` (the one thread that posts them, in order), `listener_client.py` (the posts to `/imessage/question` and `/imessage/session`, with no proxy and no redirect), `settings.py` (the secret, the delay and the listener's address, each checked) |
 | `bin/imessage-reply` | sends one iMessage, only to a handle on the allow list; a check that imsg works |
 | `bin/household-forward` | forwards one command from a terminal; prints only whether the answer was delivered |
 | `n8n/` | n8n as its own macOS user under a LaunchDaemon: `install.sh`, `watch-egress.sh`, the plist in `launchd/`; the relay workflow as a value-free template in `workflows/`, beside its two alarm workflows, `relay-failed.json` and `inbound-heartbeat.json`, with `render.py`, `export.py`, `import.sh` and `n8n-cli.sh` to move each of the three between git and the instance; `check_relay.py`, run at the Mac, which breaks each gate and reads the rows and the alarm each post leaves; and its own `README.md` |

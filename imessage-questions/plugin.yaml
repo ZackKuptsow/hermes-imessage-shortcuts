@@ -1,18 +1,21 @@
 name: imessage-questions
 label: iMessage questions
 kind: standalone
-version: 0.1.0
+version: 0.2.0
 requires_hermes: ">=0.23.1"
 description: >
   Texts you the question a Hermes session is waiting on when nobody answers it at the
   Mac. Enable it in the profile whose sessions ask (your coding profile); it posts each
   unanswered clarify question to the imessage-shortcuts plugin's listener on the loopback
-  address, which texts it to the first handle on that plugin's allow list. Outbound only:
-  a reply by text does not reach the session.
+  address, which texts it to the first handle on that plugin's allow list, saying to answer
+  at the Mac. A session you switch on with /text on (off by default, and only with session
+  control on in the texting profile) has its questions and approvals posted at once, and a
+  /s reply by text can answer them; see docs/session-commands.md.
 author: Zack Kuptsow
 provides_hooks:
   - on_human_input_request
   - on_human_input_resolved
+  - on_session_finalize
 requires_env:
   - name: IMESSAGE_QUESTIONS_SECRET
     description: "The texting profile's IMESSAGE_SHORTCUTS_QUESTION_SECRET (at least 32 characters)"

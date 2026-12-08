@@ -75,12 +75,16 @@ what it is handed is kept small:
   through no proxy and following no redirect.
 - With session control off (the default), only a question is texted (Hermes's `clarify`). An
   approval's command and a password prompt stay on the Mac, and nothing can be approved or
-  answered by text. With it on, see below: a session switched on at the Mac also has its
-  approval's command texted, and a `/s` reply can answer, approve once, deny or stop it. A
-  password prompt stays on the Mac either way.
+  answered by text. With it on, see below: a session switched on at the Mac, by `/text on`
+  typed in it, also has its approval's command texted, and a `/s` reply can answer, approve
+  once, deny or stop it. A password prompt stays on the Mac either way. Only a session the
+  gateway hosts (the CLI, the TUI, Desktop) can be switched on: the command refuses a chat on
+  a messaging platform.
 - A question answered at the Mac inside the delay (two minutes unless you change it) is never
-  texted. One that is texted goes through Apple like any iMessage, so its words leave the Mac;
-  the logs of both plugins hold neither the question nor the session's label.
+  texted. A switched-on session's question and approval are posted the moment they are asked,
+  with no delay, so they are texted even when you answer at the Mac a second later. One that
+  is texted goes through Apple like any iMessage, so its words leave the Mac; the logs of both
+  plugins hold neither the question, nor the command, nor the session's label or id.
 
 These are limits on the plugin, not on that profile: an agent there with a shell can read
 either `.env` as you can. The guard that holds against it is the one above, on what a text
