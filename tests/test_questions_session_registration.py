@@ -230,6 +230,8 @@ class ThroughBothPluginsTest(SessionHarness):
         self.assertEqual(await self.text("on"), "Texts are on for this session.")
         (session,) = self.board.sessions()
         self.assertEqual((session.session_id, session.profile, session.label), (SESSION_ID, "coder", "dotfiles"))
+        self.gateway_holds("question", QUESTION)
+        self.gateway_holds("approval", COMMAND)
         self.ask()
         self.ask(kind="approval", prompt=COMMAND, request_id="request-0002")
         await self.until(lambda: len(self.imsg_calls()) == 2)

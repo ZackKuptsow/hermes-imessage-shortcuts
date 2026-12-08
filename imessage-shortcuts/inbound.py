@@ -170,7 +170,11 @@ class SessionOff:
 
 @dataclass(frozen=True)
 class PromptOpened:
-    """A switched-on session started waiting on a question or an approval, redacted by Hermes."""
+    """A switched-on session started waiting on a question or an approval.
+
+    *text* is the poster's copy, redacted by Hermes. It is checked here and then never texted
+    or kept: the listener texts the copy it reads from the session's gateway instead.
+    """
 
     session_id: str
     request_id: str

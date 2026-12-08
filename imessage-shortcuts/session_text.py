@@ -35,15 +35,19 @@ def one_line_label(label: str) -> str:
 def compose_prompt_text(prompt: OpenPrompt, label: str) -> str:
     """The text for one open prompt of the session labelled *label*.
 
-    The question or command is trimmed and otherwise kept as posted: a command to approve
-    must read as the session will run it.
+    The question or command is the gateway's own, read from the session when the prompt
+    opened, trimmed and otherwise kept as the gateway holds it: a command to approve must read
+    as the session will run it. A question's offered choices follow it, one to a line.
     """
     lead = f"{prompt.kind.value.capitalize()} {prompt.number} from {one_line_label(label)}:"
+    body = prompt.text.strip()
     if prompt.kind is PromptKind.APPROVAL:
         reply = f"To run it once: /s {prompt.number} yes\nTo deny it: /s {prompt.number} no"
     else:
         reply = f"To answer: /s {prompt.number} your answer"
-    return f"{lead}\n{prompt.text.strip()}\n\n{reply}"
+        if prompt.choices:
+            body += "\nChoices:" + "".join(f"\n- {' '.join(choice.split())}" for choice in prompt.choices)
+    return f"{lead}\n{body}\n\n{reply}"
 
 
 def compose_session_list(listed: Iterable[tuple[SwitchedOnSession, tuple[OpenPrompt, ...]]]) -> str:

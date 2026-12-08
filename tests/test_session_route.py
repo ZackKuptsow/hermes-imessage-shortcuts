@@ -7,6 +7,7 @@ imsg. The gateway client is stood in for: no gateway is reached.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import os
 import unittest
@@ -14,7 +15,9 @@ from unittest import mock
 
 from support import SECRET, ZACK_EMAIL, ZACK_PHONE, plugin_module
 from test_adapter import IMSG_NOT_STARTED, AdapterHarness
+from test_session_gateway_client import FakeGateway, FakeRpcError
 
+GATEWAY_COMMAND = "git push --force origin main"
 LABEL = "dotfiles-label"
 PROFILE = "coder"
 QUESTION = "Which branch should the fix land on?"
@@ -65,6 +68,37 @@ class SessionHarness(AdapterHarness):
         act_patch = mock.patch.object(self.client_module, "act_on_session", self.act)
         act_patch.start()
         self.addCleanup(act_patch.stop)
+        # The gateway the listener reads a prompt's own words from: a stand-in, never a socket.
+        self.gateway = FakeGateway(prompts=[])
+        self.gateway_prompts = self.gateway.answers["session.resume"]["prompts"]
+        self.gateway_ids = itertools.count(1)
+        client_patch = mock.patch.object(self.client_module, "DEFAULT_CLIENT", self.gateway.client())
+        client_patch.start()
+        self.addCleanup(client_patch.stop)
+        # Anything here that would derive a real profile home, or start a gateway, fails loudly instead:
+        # the listener now reads every prompt from the gateway, and the live one must never be reached.
+        for target in ("hermes_cli.profiles.get_profile_dir", "hermes_cli.gateway_runtime.ensure_gateway_runtime"):
+            refused = mock.patch(target, side_effect=AssertionError(f"{target} must not run in this suite"))
+            refused.start()
+            self.addCleanup(refused.stop)
+
+    def gateway_holds(self, kind: str = "question", text: str = QUESTION, choices: tuple[str, ...] = ()) -> str:
+        """Open a prompt at the stand-in gateway, in the form Hermes's attach lists it; its id."""
+        prompt_id = f"{kind}-at-the-gateway-{next(self.gateway_ids)}"
+        if kind == "approval":
+            self.gateway_prompts.append({"kind": "approval", "prompt_id": prompt_id, "execution_generation": 2,
+                                         "command": text, "description": "", "choices": ["once", "deny"]})
+        else:
+            self.gateway_prompts.append({"kind": "clarify", "prompt_id": prompt_id, "execution_generation": 2,
+                                         "question": text, "choices": list(choices), "multi_select": False})
+        return prompt_id
+
+    async def prompt_opens(self, kind: str = "question", text: str = QUESTION, request_id: str = REQUEST_ID,
+                           posted: str | None = None, choices: tuple[str, ...] = ()) -> tuple[int, str | None, bytes]:
+        """A prompt opens at the gateway, then its event arrives, posting *posted* (the same words by default)."""
+        self.gateway_holds(kind, text, choices)
+        return await self.event(prompt_opened(kind=kind, text=text if posted is None else posted,
+                                              request_id=request_id))
 
     def act(self, target, action):
         self.actions.append((target, action))
@@ -149,7 +183,7 @@ class SessionRouteTest(SessionHarness):
     async def test_a_session_switched_off_leaves_the_board_with_its_prompts(self):
         await self.start_adapter()
         await self.event(session_on())
-        await self.event(prompt_opened())
+        await self.prompt_opens()
         self.assertEqual((await self.event(session_off()))[:2], (202, None))
         self.assertEqual((self.board.sessions(), self.board.prompt(1)), ((), None))
 
@@ -162,55 +196,146 @@ class SessionRouteTest(SessionHarness):
 
     # --- prompts --------------------------------------------------------------------------
 
+    async def test_an_approval_texts_the_gateways_own_command_and_never_the_posted_one(self):
+        await self.start_adapter()
+        await self.event(session_on())
+        self.gateway_prompts.append({"kind": "approval", "prompt_id": "approval-7", "execution_generation": 2,
+                                     "command": GATEWAY_COMMAND, "description": "", "choices": ["once", "deny"]})
+        self.assertEqual((await self.event(prompt_opened(kind="approval", text="make test")))[0], 202)
+        (sent,) = self.sent_texts()
+        self.assertIn(GATEWAY_COMMAND, sent)
+        self.assertNotIn("make test", sent)
+        self.assertEqual(self.board.prompt(1).prompt_id, "approval-7")
+
+    async def test_a_question_texts_the_gateways_own_question_and_choices_and_never_the_posted_one(self):
+        await self.start_adapter()
+        await self.event(session_on())
+        status = (await self.prompt_opens(text="Ship to main or staging?", posted=QUESTION,
+                                          choices=("main", "staging **now**")))[0]
+        self.assertEqual(status, 202)
+        self.assertEqual(self.sent_texts(), [(f"Question 1 from {LABEL}:\nShip to main or staging?\nChoices:\n- main\n"
+                                              "- staging now\n\nTo answer: /s 1 your answer")])
+        self.assertEqual(self.board.prompt(1).text, "Ship to main or staging?")
+
+    async def test_the_gateway_is_read_in_the_sessions_own_profile_for_the_events_kind(self):
+        await self.start_adapter()
+        await self.event(session_on())
+        self.gateway_holds("approval", COMMAND)
+        await self.prompt_opens(kind="question")
+        self.assertEqual(self.gateway.found_for, [PROFILE])
+        self.assertTrue(self.sent_texts()[0].startswith(f"Question 1 from {LABEL}:\n{QUESTION}\n"))
+
+    async def test_a_prompt_the_board_numbered_already_is_never_texted_again(self):
+        await self.start_adapter()
+        await self.event(session_on())
+        await self.prompt_opens(request_id="request-a")
+        self.assertEqual((await self.event(prompt_opened(request_id="request-b")))[0], 424)
+        await self.prompt_opens(text="Which file?", request_id="request-c")
+        self.assertEqual([prompt.prompt_id for prompt in self.board.prompts_of(SESSION_ID)],
+                         ["question-at-the-gateway-1", "question-at-the-gateway-2"])
+        self.assertEqual(len(self.sent_texts()), 2)
+        self.assertTrue(self.sent_texts()[1].startswith(f"Question 2 from {LABEL}:\nWhich file?\n"))
+
+    # --- a prompt whose own copy cannot be read is not texted ---------------------------
+
+    async def test_an_attach_that_fails_texts_nothing_and_leaves_the_board_unchanged(self):
+        await self.start_adapter()
+        await self.event(session_on())
+        self.gateway_holds()
+        failures = {"no gateway found": ("find_raises", OSError("no socket")),
+                    "the attach refused": ("raise_on", FakeRpcError("permission_denied")),
+                    "the connection lost": ("connect_raises", OSError("closed"))}
+        for label, (where, error) in failures.items():
+            with self.subTest(label):
+                if where == "raise_on":
+                    self.gateway.raise_on["session.resume"] = error
+                else:
+                    setattr(self.gateway, where, error)
+                status, dropped, body = await self.event(prompt_opened())
+                self.assertEqual((status, dropped, body), (424, None, b""))
+                self.gateway.find_raises = self.gateway.connect_raises = None
+                self.gateway.raise_on.clear()
+        self.assertEqual((self.imsg_calls(), self.board.prompts_of(SESSION_ID)), ([], ()))
+
+    async def test_an_attach_with_no_one_new_prompt_of_the_kind_texts_nothing(self):
+        await self.start_adapter()
+        await self.event(session_on())
+        cases = {"no prompt": [], "only the other kind": [("approval", COMMAND)],
+                 "two of the kind": [("question", QUESTION), ("question", "Which file?")]}
+        for label, held in cases.items():
+            with self.subTest(label):
+                self.gateway_prompts.clear()
+                for kind, text in held:
+                    self.gateway_holds(kind, text)
+                self.assertEqual((await self.event(prompt_opened()))[:2], (424, None))
+        self.assertEqual((self.imsg_calls(), self.board.prompts_of(SESSION_ID)), ([], ()))
+        self.assertEqual(set(self.gateway.methods()), {"session.resume"})
+
+    async def test_a_prompt_whose_gateway_copy_has_no_words_is_not_texted(self):
+        await self.start_adapter()
+        await self.event(session_on())
+        self.gateway_holds("approval", " ")
+        self.assertEqual((await self.event(prompt_opened(kind="approval", text=COMMAND)))[0], 424)
+        self.assertEqual((self.imsg_calls(), self.board.prompt(1)), ([], None))
+
+    async def test_a_session_switched_off_while_the_gateway_is_read_gets_nothing_texted(self):
+        await self.start_adapter()
+        await self.event(session_on())
+        self.gateway.on_resume = lambda: self.board.switch_off(SESSION_ID)
+        self.assertEqual((await self.prompt_opens())[:2], (204, "session"))
+        self.assertEqual(self.imsg_calls(), [])
+
     async def test_a_question_is_texted_to_the_first_handle_with_its_number_and_reply(self):
         await self.start_adapter()
         await self.event(session_on())
-        self.assertEqual((await self.event(prompt_opened()))[:2], (202, None))
+        self.assertEqual((await self.prompt_opens())[:2], (202, None))
         self.assertEqual(self.argument(0, TO_ARGUMENT_PREFIX), ZACK_PHONE)
         self.assertEqual(self.sent_texts(), [f"Question 1 from {LABEL}:\n{QUESTION}\n\nTo answer: /s 1 your answer"])
-        self.assertEqual(self.board.prompt(1).request_id, REQUEST_ID)
+        self.assertEqual((self.board.prompt(1).request_id, self.board.prompt(1).prompt_id),
+                         (REQUEST_ID, "question-at-the-gateway-1"))
 
     async def test_the_first_handle_decides_even_when_it_is_an_email_address(self):
         (self.home / "data/imessage/zack-handles.txt").write_text(f"{ZACK_EMAIL}\n{ZACK_PHONE}\n")
         await self.start_adapter()
         await self.event(session_on())
-        await self.event(prompt_opened())
+        await self.prompt_opens()
         self.assertEqual(self.argument(0, TO_ARGUMENT_PREFIX), ZACK_EMAIL)
 
-    async def test_an_approvals_command_is_texted_exactly_as_posted(self):
+    async def test_an_approvals_command_is_texted_exactly_as_the_gateway_holds_it(self):
         await self.start_adapter()
         await self.event(session_on())
-        self.assertEqual((await self.event(prompt_opened(kind="approval", text=COMMAND)))[0], 202)
+        self.assertEqual((await self.prompt_opens(kind="approval", text=COMMAND))[0], 202)
         self.assertEqual(self.sent_texts(), [
             f"Approval 1 from {LABEL}:\n{COMMAND}\n\nTo run it once: /s 1 yes\nTo deny it: /s 1 no"])
 
     async def test_markdown_in_a_question_goes_out_as_plain_text(self):
         await self.start_adapter()
         await self.event(session_on())
-        await self.event(prompt_opened(text="Use **main** or `staging`?"))
+        await self.prompt_opens(text="Use **main** or `staging`?")
         self.assertIn("\nUse main or staging?\n", self.sent_texts()[0])
 
-    async def test_the_same_prompt_posted_twice_is_texted_once(self):
+    async def test_the_same_prompt_posted_twice_is_texted_once_and_read_once(self):
         await self.start_adapter()
         await self.event(session_on())
-        await self.event(prompt_opened())
+        await self.prompt_opens()
         self.assertEqual((await self.event(prompt_opened()))[:2], (204, "duplicate"))
-        self.assertEqual(len(self.imsg_calls()), 1)
+        self.assertEqual((len(self.imsg_calls()), self.gateway.methods()), (1, ["session.resume"]))
 
     async def test_a_prompt_past_the_cap_is_refused_with_409_and_not_texted(self):
         await self.start_adapter()
         await self.event(session_on())
         for index in range(self.session_board.MAXIMUM_OPEN_PROMPTS):
-            await self.event(prompt_opened(request_id=f"request-{index}"))
+            await self.prompt_opens(request_id=f"request-{index}")
         self.record.unlink()
-        self.assertEqual((await self.event(prompt_opened(request_id="request-one-more")))[0], 409)
-        self.assertEqual(self.imsg_calls(), [])
+        attaches = len(self.gateway.calls)
+        self.assertEqual((await self.prompt_opens(request_id="request-one-more"))[0], 409)
+        self.assertEqual((self.imsg_calls(), len(self.gateway.calls)), ([], attaches))
 
     async def test_a_prompt_whose_text_could_not_be_sent_is_a_502_and_leaves_the_board(self):
         await self.start_adapter()
         await self.event(session_on())
         self.fake_imsg_answers(IMSG_NOT_STARTED, exit_code=1)
-        status, dropped, body = await self.event(prompt_opened())
+        status, dropped, body = await self.prompt_opens()
         self.assertEqual((status, dropped, json.loads(body)), (502, None, {"disposition": "not_started"}))
         self.assertIsNone(self.board.prompt(1))
         self.assertNotIn(QUESTION.encode(), body)
@@ -218,10 +343,11 @@ class SessionRouteTest(SessionHarness):
     async def test_a_closed_prompt_leaves_the_board_and_its_number_is_never_reused(self):
         await self.start_adapter()
         await self.event(session_on())
-        await self.event(prompt_opened())
+        await self.prompt_opens()
         self.assertEqual((await self.event(prompt_closed()))[:2], (202, None))
         self.assertIsNone(self.board.prompt(1))
-        await self.event(prompt_opened())
+        self.gateway_prompts.clear()
+        await self.prompt_opens()
         self.assertTrue(self.sent_texts()[-1].startswith(f"Question 2 from {LABEL}:"))
 
     async def test_a_malformed_event_is_refused_and_changes_nothing(self):
@@ -239,7 +365,7 @@ class SessionRouteTest(SessionHarness):
     async def test_an_event_reaches_no_session_so_the_model_never_sees_it(self):
         adapter = await self.start_adapter()
         await self.event(session_on())
-        await self.event(prompt_opened())
+        await self.prompt_opens()
         adapter.handle_message.assert_not_awaited()
 
     # --- what the route leaves in the log --------------------------------------------------
@@ -248,19 +374,26 @@ class SessionRouteTest(SessionHarness):
         await self.start_adapter()
         with self.assertLogs("imessage_shortcuts", level="DEBUG") as logged:
             statuses = [(await self.event(session_on()))[0],
-                        (await self.event(prompt_opened(kind="approval", text=COMMAND)))[0],
+                        (await self.prompt_opens(kind="approval", text=COMMAND))[0],
                         (await self.event(prompt_opened(request_id="request-x", text=f"{QUESTION}\x00")))[0],
                         (await self.event(prompt_closed()))[0],
                         (await self.event(prompt_closed(session_id="local-unknown")))[0],
-                        (await self.event(session_on(), secret=SECRET))[0]]
+                        (await self.event(session_on(), secret=SECRET))[0],
+                        (await self.event(prompt_opened(request_id="request-y")))[0]]
+            self.gateway.raise_on["session.resume"] = FakeRpcError(f"refused {QUESTION} for {SESSION_ID}")
+            statuses.append((await self.event(prompt_opened(request_id="request-z")))[0])
+            del self.gateway.raise_on["session.resume"]
+            self.gateway_prompts.clear()
             self.fake_imsg_answers(IMSG_NOT_STARTED, exit_code=1)
-            statuses.append((await self.event(prompt_opened()))[0])
+            statuses.append((await self.prompt_opens())[0])
             statuses.append((await self.event(session_off()))[0])
-        self.assertEqual(statuses, [202, 202, 400, 202, 204, 401, 502, 202])  # every path that logs was taken
+        self.assertEqual(statuses, [202, 202, 400, 202, 204, 401, 424, 424, 502, 202])  # every path that logs
         messages = [record.getMessage() for record in logged.records]
         self.assertIn("[imessage_shortcuts] took a session event: prompt_opened", messages)
+        self.assertIn("[imessage_shortcuts] refused a session event: no prompt to text (no_open_prompt)", messages)
+        self.assertIn("[imessage_shortcuts] refused a session event: no prompt to text (FakeRpcError)", messages)
         for message in messages:
-            for kept_out in (QUESTION, "rm -rf", LABEL, SESSION_ID, REQUEST_ID, PROFILE, "local-unknown",
+            for kept_out in (QUESTION, "rm -rf", LABEL, SESSION_ID, REQUEST_ID, PROFILE, "local-unknown", "-at-the-gateway-",
                              "5550100199", "010-0199", ZACK_EMAIL, QUESTION_SECRET, SECRET):
                 with self.subTest(message=message, kept_out=kept_out):
                     self.assertNotIn(kept_out, message)

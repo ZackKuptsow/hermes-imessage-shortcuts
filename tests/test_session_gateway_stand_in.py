@@ -34,9 +34,9 @@ NEEDS_HERMES = unittest.skipUnless(hermes_is_importable() or hermes_is_required(
                                    "needs Hermes's interpreter (hermes_cli, websockets)")
 
 
-def clarify_prompt() -> dict:
-    return {"kind": "clarify", "prompt_id": "clarify-1", "execution_generation": 2, "question": "Which branch?",
-            "choices": [], "multi_select": False}
+def clarify_prompt(prompt_id: str = "clarify-1", question: str = "Which branch?", choices: list | None = None) -> dict:
+    return {"kind": "clarify", "prompt_id": prompt_id, "execution_generation": 2, "question": question,
+            "choices": choices or [], "multi_select": False}
 
 
 def approval_prompt() -> dict:
@@ -58,6 +58,8 @@ class StandInGateway:
             "session.interrupt": {"execution_state": "idle"},
         }
         self.refusals: dict[str, str] = {}
+        # Prompt lists the attaches show in turn, before the standing ones: a prompt recorded late.
+        self.prompts_in_turn: list[list[dict]] = []
         self.origins: list[str | None] = []
         self.paths: list[str] = []
         self.requests: list[tuple[str, dict]] = []
@@ -122,6 +124,9 @@ class StandInGateway:
             if method in self.refusals or method not in self.answers:
                 reason = self.refusals.get(method, "unknown_method")
                 reply = {"jsonrpc": "2.0", "id": frame["id"], "error": {"code": 4001, "message": reason}}
+            elif method == "session.resume" and self.prompts_in_turn:
+                result = {**self.answers[method], "prompts": self.prompts_in_turn.pop(0)}
+                reply = {"jsonrpc": "2.0", "id": frame["id"], "result": result}
             else:
                 reply = {"jsonrpc": "2.0", "id": frame["id"], "result": self.answers[method]}
             await connection.send(json.dumps(reply))
@@ -146,7 +151,8 @@ class StandInGatewayTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(environment.stop)
         self.default_profile_id = f"profile-id-of-{self.root.name}"
         self.profile_ids = {self.root: self.default_profile_id, self.texting_home: "profile-id-of-imessage"}
-        self.client = client_module.GatewaySessionClient(find_endpoint=self.find_endpoint)
+        self.client = client_module.GatewaySessionClient(find_endpoint=self.find_endpoint,
+                                                         prompt_wait_delays=(0, 0, 0))
         # Anything here that would derive a real profile home, or start a gateway, fails loudly instead.
         for target in ("hermes_cli.profiles.get_profile_dir", "hermes_cli.gateway_runtime.ensure_gateway_runtime"):
             refused = mock.patch(target, side_effect=AssertionError(f"{target} must not run in this suite"))
@@ -173,9 +179,13 @@ class StandInGatewayTest(unittest.IsolatedAsyncioTestCase):
         target = client_module.SessionTarget(profile=profile, session_id=SESSION_ID)
         return await asyncio.to_thread(self.client.act, target, action)
 
+    async def read(self, kind: str = "clarify", numbered: frozenset = frozenset()):
+        target = client_module.SessionTarget(profile="default", session_id=SESSION_ID)
+        return await asyncio.to_thread(self.client.read_new_prompt, target, kind, numbered)
+
     async def test_an_answer_reaches_the_session_through_hermess_own_client(self):
         gateway = await self.start_gateway([approval_prompt(), clarify_prompt()])
-        result = await self.act(client_module.AnswerQuestion(words=ANSWER))
+        result = await self.act(client_module.AnswerQuestion(prompt_id="clarify-1", words=ANSWER))
         self.assertEqual(result, client_module.ActionResult(client_module.Outcome.DONE))
         self.assertEqual(gateway.requests, [
             ("session.resume", {"session_id": SESSION_ID, "omit_messages": True}),
@@ -187,7 +197,7 @@ class StandInGatewayTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_ticket_names_the_sessions_own_profile_and_asks_for_no_wider_reach(self):
         gateway = await self.start_gateway([clarify_prompt()])
-        await self.act(client_module.AnswerQuestion(words=ANSWER))
+        await self.act(client_module.AnswerQuestion(prompt_id="clarify-1", words=ANSWER))
         self.assertEqual(gateway.ticket_requests, [
             {"profile_id": self.default_profile_id, "instance_id": INSTANCE_ID, "purpose": "interactive"}])
 
@@ -195,7 +205,7 @@ class StandInGatewayTest(unittest.IsolatedAsyncioTestCase):
         for approve, choice in ((True, "once"), (False, "deny")):
             with self.subTest(approve=approve):
                 gateway = await self.start_gateway([approval_prompt()])
-                result = await self.act(client_module.AnswerApproval(approve=approve))
+                result = await self.act(client_module.AnswerApproval(prompt_id="approval-1", approve=approve))
                 self.assertEqual(result.outcome, client_module.Outcome.DONE)
                 self.assertEqual(gateway.requests[-1], ("approval.respond", {
                     "session_id": SESSION_ID, "execution_generation": 2, "prompt_id": "approval-1",
@@ -212,26 +222,67 @@ class StandInGatewayTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_an_attach_with_no_open_question_sends_nothing_more(self):
         gateway = await self.start_gateway([approval_prompt()])
-        result = await self.act(client_module.AnswerQuestion(words=ANSWER))
+        result = await self.act(client_module.AnswerQuestion(prompt_id="clarify-1", words=ANSWER))
+        self.assertEqual(result.outcome, client_module.Outcome.NOT_OPEN)
+        self.assertEqual(gateway.methods(), ["session.resume"])
+
+    # --- the listener reads a new prompt's own copy from the session -------------------
+
+    async def test_a_new_prompt_is_read_through_hermess_own_client_in_its_own_words(self):
+        gateway = await self.start_gateway([approval_prompt(), clarify_prompt("clarify-4", "Main or staging?",
+                                                                              ["main", "staging"])])
+        read = await self.read()
+        self.assertEqual(read.prompt, client_module.GatewayPrompt(prompt_id="clarify-4", text="Main or staging?",
+                                                                  choices=("main", "staging")))
+        self.assertEqual(gateway.requests, [("session.resume", {"session_id": SESSION_ID, "omit_messages": True})])
+        self.assertEqual(gateway.ticket_requests, [
+            {"profile_id": self.default_profile_id, "instance_id": INSTANCE_ID, "purpose": "interactive"}])
+
+    async def test_a_prompt_recorded_after_the_event_is_waited_for_on_one_connection(self):
+        gateway = await self.start_gateway([clarify_prompt("clarify-6")])
+        gateway.prompts_in_turn = [[], [approval_prompt()]]
+        read = await self.read()
+        self.assertEqual(read.prompt.prompt_id, "clarify-6")
+        self.assertEqual(gateway.methods(), ["session.resume"] * 3)
+        self.assertEqual((gateway.paths, len(gateway.redeemed)), (["/api/ws"], 1))
+
+    async def test_a_read_that_finds_no_new_prompt_gives_none_after_its_bounded_wait(self):
+        gateway = await self.start_gateway([clarify_prompt("clarify-1")])
+        read = await self.read(numbered=frozenset({"clarify-1"}))
+        self.assertEqual(read, client_module.PromptRead(None, client_module.NO_OPEN_PROMPT))
+        self.assertEqual(gateway.methods(), ["session.resume"] * 4)
+
+    # --- a reply settles the recorded prompt and no other ------------------------------
+
+    async def test_the_answer_goes_to_the_recorded_prompt_while_another_of_its_kind_is_open(self):
+        gateway = await self.start_gateway([clarify_prompt("clarify-2", "Which file?"), clarify_prompt("clarify-1")])
+        result = await self.act(client_module.AnswerQuestion(prompt_id="clarify-1", words=ANSWER))
+        self.assertEqual(result.outcome, client_module.Outcome.DONE)
+        self.assertEqual(gateway.requests[-1], ("clarify.respond", {
+            "session_id": SESSION_ID, "execution_generation": 2, "prompt_id": "clarify-1", "answer": ANSWER}))
+
+    async def test_a_recorded_prompt_no_longer_open_gets_nothing_sent(self):
+        gateway = await self.start_gateway([clarify_prompt("clarify-2", "Which file?")])
+        result = await self.act(client_module.AnswerQuestion(prompt_id="clarify-1", words=ANSWER))
         self.assertEqual(result.outcome, client_module.Outcome.NOT_OPEN)
         self.assertEqual(gateway.methods(), ["session.resume"])
 
     async def test_a_gateway_refusal_fails_with_its_bounded_code(self):
         gateway = await self.start_gateway([clarify_prompt()])
         gateway.refusals["session.resume"] = "permission_denied"
-        result = await self.act(client_module.AnswerQuestion(words=ANSWER))
+        result = await self.act(client_module.AnswerQuestion(prompt_id="clarify-1", words=ANSWER))
         self.assertEqual(result, client_module.ActionResult(client_module.Outcome.FAILED,
                                                             "GatewayRPCError: permission_denied"))
         self.assertEqual(gateway.methods(), ["session.resume"])
 
     async def test_with_no_gateway_listening_it_fails_and_starts_nothing(self):
-        result = await self.act(client_module.AnswerQuestion(words=ANSWER))
+        result = await self.act(client_module.AnswerQuestion(prompt_id="clarify-1", words=ANSWER))
         self.assertEqual(result.outcome, client_module.Outcome.FAILED)
         self.assertEqual(sorted(path.name for path in self.root.iterdir()), ["profiles"])
 
     async def test_a_name_that_is_no_profile_fails_before_any_socket(self):
         gateway = await self.start_gateway([clarify_prompt()])
-        result = await self.act(client_module.AnswerQuestion(words=ANSWER), profile="../escape")
+        result = await self.act(client_module.AnswerQuestion(prompt_id="clarify-1", words=ANSWER), profile="../escape")
         self.assertEqual(result.outcome, client_module.Outcome.FAILED)
         self.assertEqual((gateway.ticket_requests, gateway.requests), ([], []))
 
@@ -268,6 +319,21 @@ class HermesNamesTest(unittest.TestCase):
         self.assertEqual(list(inspect.signature(get_profile_dir).parameters), ["name"])
         with self.assertRaises(ValueError):
             get_profile_dir("../escape")
+
+    def test_the_attachs_prompts_are_hermess_redacted_display_copies(self):
+        # The words texted are the attach's: Hermes force-redacts them when it records the prompt.
+        # Read as source, not imported: gateway.run is the gateway's own entry module.
+        from importlib.util import find_spec
+
+        controls = Path(find_spec("gateway.session_pending_controls").origin).read_text(encoding="utf-8")
+        for redacted in ("'command': _redact_approval_command(data.get('command', ''))",
+                         '"question": _redact_approval_command(entry.question)',
+                         '"choices": [_redact_approval_command(c) for c in entry.choices or []]'):
+            with self.subTest(redacted=redacted):
+                self.assertIn(redacted, controls)
+        run = Path(find_spec("gateway.run").origin).read_text(encoding="utf-8")
+        definition = run[run.index("def _redact_approval_command("):]
+        self.assertIn("return redact_approval_display(cmd, force=True)", definition[:definition.index("\ndef ")])
 
     def test_the_gateway_takes_each_request_exactly_as_the_client_sends_it(self):
         from tui_gateway.contracts import CANONICAL_METHODS

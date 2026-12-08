@@ -104,11 +104,15 @@ default ([session-commands.md](session-commands.md)):
   board.
 - It reaches the session through the gateway's own client protocol, the way the CLI and the
   TUI do: a ticket from the gateway's control socket naming the session's own profile, never a
-  host-wide one. The code that speaks to the gateway holds a closed list of four methods, and
-  sends an answer only when the attach shows exactly one open prompt of the kind recorded.
+  host-wide one. The code that speaks to the gateway holds a closed list of four methods. The
+  words texted for a prompt are the gateway's own, read from the session when it opens, and
+  an answer goes only to the prompt whose id was recorded with its number, while the attach
+  still shows it open.
 - The phone is the guard, as it is for every text. An answer is free text, so someone holding
   your unlocked phone could answer a switched-on session's question and then approve the
   command it leads to. An agent in the asking profile with a shell could switch its own
-  session on or post a prompt to the board, as it can already post a question. A reply still
-  acts only on a prompt of that kind the session really has open, but the text you read is the
-  one that was posted: the plugin does not yet compare it with the command the attach shows.
+  session on, or post that a prompt opened, as it can already post a question. The words it
+  posts are never texted: the listener texts the question or command the session's gateway
+  holds, as Hermes redacted it, and records that prompt's own id, so a `/s 4 yes` approves the
+  command you read and no other. When the gateway shows no one new prompt of that kind,
+  nothing is texted.

@@ -67,7 +67,11 @@ async def stop_session(command: session_grammar.StopSession, board: SessionBoard
 
 
 async def reply_to_prompt(command: session_grammar.PromptReply, board: SessionBoard, act: Act) -> SessionReply:
-    """Answer, approve or deny prompt *command.number*, as its kind allows."""
+    """Answer, approve or deny prompt *command.number*, as its kind allows.
+
+    The action names the gateway's id the board recorded for that number, so it can settle
+    only the prompt whose words were texted.
+    """
     prompt = board.prompt(command.number)
     session = board.session_for(prompt.session_id) if prompt is not None else None
     if prompt is None or session is None:
@@ -76,11 +80,11 @@ async def reply_to_prompt(command: session_grammar.PromptReply, board: SessionBo
     if prompt.kind is PromptKind.APPROVAL:
         if command.verdict is None:
             return SessionReply(session_text.REPLY_DOES_NOT_FIT_TEXT, "does_not_fit")
-        action = AnswerApproval(approve=command.verdict == YES)
+        action = AnswerApproval(prompt_id=prompt.prompt_id, approve=command.verdict == YES)
         done = (SessionReply(session_text.APPROVED_TEXT, "approved") if action.approve
                 else SessionReply(session_text.DENIED_TEXT, "denied"))
     else:
-        action = AnswerQuestion(words=command.words)
+        action = AnswerQuestion(prompt_id=prompt.prompt_id, words=command.words)
         done = SessionReply(session_text.ANSWERED_TEXT, "answered")
     target = SessionTarget(profile=session.profile, session_id=session.session_id)
     return reply_for(await asyncio.to_thread(act, target, action), done)

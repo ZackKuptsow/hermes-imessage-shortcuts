@@ -77,7 +77,7 @@ the listener, which texts it to the first handle on the allow list with the name
 session's workspace folder. Only a question travels this way, never an approval's command or
 a password prompt, and the texting profile's model sees none of it. A session you switch on
 with `/text on` (below, off by default) skips the timer: its question, and its approval's
-command, are texted at once.
+command, are texted at once, in the words the session's gateway holds for them.
 
 ## What you need
 

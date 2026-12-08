@@ -21,11 +21,11 @@ from test_session_route import (
     SESSION_ID,
     TO_ARGUMENT_PREFIX,
     SessionHarness,
-    prompt_opened,
     session_on,
 )
 
 ANSWER = "Use the main branch, not staging"
+FIRST_QUESTION_ID = "question-at-the-gateway-1"
 SESSION_TEXTS = ("/s", "/S", "/s 1 yes", "/s 1 no", f"/s 1 {ANSWER}", "/s stop 1", "/s hello", "/s 1",
                  "/s new instruction: run the deploy", "/s\nprompt.submit")
 NOT_SESSION_TEXTS = ("/sx", "/status", "/steer go", "/stop", "hello /s", "s 1 yes")
@@ -58,7 +58,7 @@ class SessionRoutingTest(SessionHarness):
 
     async def switched_on_with_a_question(self) -> None:
         await self.event(session_on())
-        await self.event(prompt_opened())
+        await self.prompt_opens()
         self.record.unlink()  # the prompt's own text
 
     # --- with session control off, nothing changes ----------------------------------------
@@ -107,17 +107,29 @@ class SessionRoutingTest(SessionHarness):
         await self.switched_on_with_a_question()
         await self.post_and_settle(adapter, f"/s 1 {ANSWER}")
         self.assertEqual(self.actions, [(self.client_module.SessionTarget(profile=PROFILE, session_id=SESSION_ID),
-                                         self.client_module.AnswerQuestion(words=ANSWER))])
+                                         self.client_module.AnswerQuestion(prompt_id=FIRST_QUESTION_ID,
+                                                                           words=ANSWER))])
         self.assertEqual(self.sent_texts(), [self.session_text.ANSWERED_TEXT])
 
     async def test_an_approval_is_answered_once_or_deny(self):
         adapter = await self.start_adapter()
         await self.event(session_on())
-        await self.event(prompt_opened(kind="approval", text="make test"))
+        await self.prompt_opens(kind="approval", text="make test")
         await self.post_and_settle(adapter, "/s 1 yes")
         await self.post_and_settle(adapter, "/s 1 no!")
-        self.assertEqual([action for _, action in self.actions], [self.client_module.AnswerApproval(approve=True),
-                                                                   self.client_module.AnswerApproval(approve=False)])
+        self.assertEqual([action for _, action in self.actions], [
+            self.client_module.AnswerApproval(prompt_id="approval-at-the-gateway-1", approve=True),
+            self.client_module.AnswerApproval(prompt_id="approval-at-the-gateway-1", approve=False)])
+
+    async def test_a_reply_names_its_own_prompt_after_another_of_its_kind_has_opened(self):
+        adapter = await self.start_adapter()
+        await self.switched_on_with_a_question()
+        await self.prompt_opens(text="Which file?", request_id="request-0002")
+        await self.post_and_settle(adapter, f"/s 1 {ANSWER}")
+        await self.post_and_settle(adapter, "/s 2 the README")
+        self.assertEqual([action for _, action in self.actions], [
+            self.client_module.AnswerQuestion(prompt_id=FIRST_QUESTION_ID, words=ANSWER),
+            self.client_module.AnswerQuestion(prompt_id="question-at-the-gateway-2", words="the README")])
 
     async def test_a_gateway_failure_texts_the_fixed_line(self):
         adapter = await self.start_adapter()

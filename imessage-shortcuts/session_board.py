@@ -11,6 +11,10 @@ off takes its prompts with it. Session numbers and prompt numbers are separate, 
 reused while the process lives (BOARD is one per process), so a reply meant for a prompt that
 has since closed cannot land on a later one (the design note's "Calls this draft made").
 
+Each open prompt holds the gateway's own id for it and the gateway's own words, as the
+listener read them from the session when the prompt opened; a reply answers that id and no
+other. The poster's text is never kept here.
+
 The listener touches it from the gateway's event loop alone, so it holds no lock.
 """
 
@@ -40,7 +44,7 @@ class BoardFullError(BoardRefusal):
 
 
 class DuplicatePromptError(BoardRefusal):
-    """A prompt already open under the same request id."""
+    """A prompt already open under the same request id, or the gateway's prompt already numbered."""
 
 
 class SessionNotOnError(BoardRefusal):
@@ -59,13 +63,20 @@ class SwitchedOnSession:
 
 @dataclass(frozen=True)
 class OpenPrompt:
-    """One prompt a switched-on session waits on, under the number its text carries."""
+    """One prompt a switched-on session waits on, under the number its text carries.
+
+    *prompt_id* is the gateway's id for it, *text* the gateway's own words (an approval's
+    command, a question's question) and *choices* a question's offered choices, all as the
+    session's attach showed them; *request_id* is the poster's id, by which it closes.
+    """
 
     number: int
     session_id: str
     request_id: str
     kind: PromptKind
     text: str
+    prompt_id: str
+    choices: tuple[str, ...] = ()
 
 
 class SessionBoard:
@@ -105,8 +116,8 @@ class SessionBoard:
         for prompt in self.prompts_of(session_id):
             del self._prompts[prompt.number]
 
-    def open_prompt(self, session_id: str, request_id: str, kind: PromptKind, text: str) -> OpenPrompt:
-        """Open a prompt for a switched-on session under the next prompt number.
+    def check_can_open(self, session_id: str, request_id: str) -> SwitchedOnSession:
+        """The session, unless `open_prompt` would refuse a prompt under *request_id*: checked before the gateway is read.
 
         Raises:
             SessionNotOnError: the session is not on the board.
@@ -118,8 +129,23 @@ class SessionBoard:
             raise DuplicatePromptError("that prompt is already open")
         if len(self._prompts) >= MAXIMUM_OPEN_PROMPTS:
             raise BoardFullError(f"the board already holds {MAXIMUM_OPEN_PROMPTS} open prompts")
+        return self._sessions[session_id]
+
+    def open_prompt(self, session_id: str, request_id: str, kind: PromptKind, text: str, *, prompt_id: str,
+                    choices: tuple[str, ...] = ()) -> OpenPrompt:
+        """Open the gateway's prompt *prompt_id* for a switched-on session under the next prompt number.
+
+        Raises:
+            SessionNotOnError: the session is not on the board.
+            DuplicatePromptError: the session already has a prompt open under *request_id*, or
+                has the gateway's *prompt_id* numbered already.
+            BoardFullError: MAXIMUM_OPEN_PROMPTS are already open.
+        """
+        self.check_can_open(session_id, request_id)
+        if prompt_id in self.numbered_prompt_ids(session_id):
+            raise DuplicatePromptError("that prompt is already open")
         prompt = OpenPrompt(number=next(self._prompt_numbers), session_id=session_id, request_id=request_id,
-                            kind=kind, text=text)
+                            kind=kind, text=text, prompt_id=prompt_id, choices=choices)
         self._prompts[prompt.number] = prompt
         return prompt
 
@@ -141,6 +167,10 @@ class SessionBoard:
     def prompt(self, number: int) -> OpenPrompt | None:
         """The open prompt under *number*, or None."""
         return self._prompts.get(number)
+
+    def numbered_prompt_ids(self, session_id: str) -> frozenset[str]:
+        """The gateway's ids of a session's open prompts that already carry a number."""
+        return frozenset(prompt.prompt_id for prompt in self.prompts_of(session_id))
 
     def prompts_of(self, session_id: str) -> tuple[OpenPrompt, ...]:
         """A session's open prompts, by number."""

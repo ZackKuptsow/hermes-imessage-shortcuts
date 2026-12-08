@@ -114,9 +114,15 @@ you turn it on and acts only on sessions you switched on at the Mac.
 Each goes to the first handle on the allow list (a prompt) or to the handle the command came
 from (every reply), through the same send as every other text, so the third gate holds.
 
-- A question: `Question 3 from dotfiles:`, the question, then `To answer: /s 3 your answer`.
-- An approval: `Approval 4 from dotfiles:`, the command exactly as posted (no Markdown strip:
-  what you approve is what runs), then `To run it once: /s 4 yes` and `To deny it: /s 4 no`.
+The question or command in a prompt's text is the one the session's gateway holds, read from
+the session when the prompt opens ([Acting on a session](#acting-on-a-session)), never the
+words the asking plugin posted.
+
+- A question: `Question 3 from dotfiles:`, the question, then, when the session offered
+  choices, `Choices:` and one `- main` line per choice, then `To answer: /s 3 your answer`.
+- An approval: `Approval 4 from dotfiles:`, the command exactly as the gateway holds it (no
+  Markdown strip: what you approve is what runs), then `To run it once: /s 4 yes` and
+  `To deny it: /s 4 no`.
 - `/s`: one line per session, `Session 1, dotfiles: question 3, approval 4` or
   `Session 2, notes: nothing waiting`; with none, `No session is switched on for texts.`
 - The fixed lines, in `session_text.py`: help; `That prompt is not open, so nothing was sent.`;
@@ -152,6 +158,24 @@ has closed cannot land on a later one. A gateway restart empties the board.
 say "a session"); extra fields are ignored. Every status is in
 [http-api.md](http-api.md#session-events). Nothing of an event is logged but its kind.
 
+A `prompt_opened` event says only that a prompt opened: its `text` must be there, with words,
+but is never texted or kept. The listener attaches to the session through the gateway's client
+protocol (the same `session.resume` as a reply's, below) and takes the one open prompt of the
+event's kind that the board has not already numbered for that session. It texts that
+prompt's own words (an approval's command; a question's question and any choices it offers)
+and records its `prompt_id` with the number. If the attach fails or shows none, or two, such
+prompts, nothing is texted, nothing goes on the board, and the route answers `424`.
+
+Hermes fires the hook the asking plugin posts from before the gateway records the prompt
+(`tools/human_input_hooks.py:68`, entered at `tools/approval_gateway_wait.py:260` before the
+approval is registered through `notify_cb` at `:265` and `gateway/run_turn_runner.py:729`;
+for a question, `tools/clarify_tool.py:144` before the card is registered at
+`gateway/run_turn_runner.py:593`, after it is sent; the same order at v0.23.6, where the hook
+moved to `approval/human_input_hooks.py`). So a prompt the first attach does not show is
+looked for again after each of seven pauses, eight attaches on one connection over 10
+seconds, before the route answers `424`. The asking plugin waits 150 seconds for its answer,
+and its later events for the profile queue behind this one.
+
 ## Acting on a session
 
 A command that acts goes to `gateway_session_client.py`, off the gateway's event loop. It
@@ -161,10 +185,16 @@ never starts a gateway), attaches with Hermes's own client
 a host-wide one), and sends `session.resume`, then exactly one of `clarify.respond`,
 `approval.respond` (`once` or `deny`) or `session.interrupt`. That list is closed in the code,
 and a test fails if `prompt.submit`, `session.steer`, `session.redirect` or `session.create`
-appears anywhere in the plugin. An answer goes only when the attach shows exactly one open
-prompt of the kind the board recorded; otherwise nothing is sent. The attach's own question
-or command is not compared with the text that was posted and texted to you, so what you read
-is what the asking profile's plugin sent.
+appears anywhere in the plugin. A reply answers only the prompt whose `prompt_id` the board
+recorded with its number, and only while the attach still shows that prompt open with the
+recorded kind; otherwise nothing is sent and you get `That prompt is not open, so nothing was
+sent.` A second prompt of the same kind opened since changes nothing: it has its own number.
+
+So what you read is what you answer. The words texted are the attach's, which Hermes redacts
+when it records the prompt (`gateway/session_pending_controls.py:29-30` for a command,
+`:45-46` for a question and its choices, through `gateway/run.py:571-581`,
+`redact_approval_display(..., force=True)`; the same at v0.23.6), the copy Hermes's own
+approval cards show. The asking plugin's posted text plays no part.
 
 ## What is not proven
 
@@ -177,6 +207,15 @@ gateway, never run against a real one:
   profile's plugin, for another profile, without blocking the gateway;
 - that the plugin's attach, closed when it is done, never leaves a session without a viewer
   to be closed (Hermes arms its orphan close when the last viewer drops);
+- that the gateway has recorded a prompt within 10 seconds of the hook the asking plugin
+  posts from (read in source; the wait's length is a choice, not a measurement), and that the
+  attach's `prompts` list holds a session's question at all when the viewer at the Mac takes
+  the clarify tool's questions as one batch: Hermes then asks it as a request to that viewer
+  (`gateway/session_clarify_batch.py`), which the attach lists under `open_requests`, not
+  `prompts`, so such a question is not texted (`424`), and could not be answered by
+  `clarify.respond` before this change either;
+- that a clarify call with several questions, which fires the hook once, has only its first
+  question on the gateway when the event arrives: only that one is texted;
 - the `imessage-questions` half: that `/text` reaches a session the gateway hosts with the
   session's id (read in Hermes's source, never typed in a real session), that Hermes fires
   the human-input hooks for every prompt such a session opens, with that same id, and that

@@ -17,8 +17,10 @@ APPROVAL = session_board.PromptKind.APPROVAL
 QUESTION = session_board.PromptKind.QUESTION
 
 
-def prompt(number: int, kind, text: str, session_id: str = "local-one", request_id: str = "request-a"):
-    return session_board.OpenPrompt(number=number, session_id=session_id, request_id=request_id, kind=kind, text=text)
+def prompt(number: int, kind, text: str, session_id: str = "local-one", request_id: str = "request-a",
+           choices: tuple[str, ...] = ()):
+    return session_board.OpenPrompt(number=number, session_id=session_id, request_id=request_id, kind=kind, text=text,
+                                    prompt_id=f"prompt-{number}", choices=choices)
 
 
 def session(number: int, label: str, session_id: str = "local-one"):
@@ -40,7 +42,17 @@ class PromptTextTest(unittest.TestCase):
         self.assertTrue(session_text.compose_prompt_text(prompt(3, QUESTION, "Which?"), "dot\nfiles ").startswith(
             "Question 3 from dot files:\n"))
 
-    def test_the_prompt_is_trimmed_and_otherwise_kept_as_posted(self):
+    def test_a_questions_offered_choices_follow_it_one_to_a_line(self):
+        text = session_text.compose_prompt_text(prompt(3, QUESTION, "Which branch?", choices=("main", "stag\ning")),
+                                                "dotfiles")
+        self.assertEqual(text, "Question 3 from dotfiles:\nWhich branch?\nChoices:\n- main\n- stag ing\n\n"
+                               "To answer: /s 3 your answer")
+
+    def test_an_approval_lists_no_choices(self):
+        text = session_text.compose_prompt_text(prompt(4, APPROVAL, "make test", choices=("once", "always")), "x")
+        self.assertNotIn("Choices", text)
+
+    def test_the_prompt_is_trimmed_and_otherwise_kept_as_the_gateway_holds_it(self):
         text = session_text.compose_prompt_text(prompt(4, APPROVAL, "  rm -rf *.log `date`\n"), "dotfiles")
         self.assertIn("\nrm -rf *.log `date`\n\n", text)
 

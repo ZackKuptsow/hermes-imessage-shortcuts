@@ -39,8 +39,9 @@ class SessionControlTest(unittest.TestCase):
         self.board = session_board.SessionBoard()
         self.board.switch_on("local-one", "default", "dotfiles")
         self.board.switch_on("local-two", "coder", "notes")
-        self.question = self.board.open_prompt("local-one", "request-a", QUESTION, "Which branch?")
-        self.approval = self.board.open_prompt("local-two", "request-b", APPROVAL, "make test")
+        self.question = self.board.open_prompt("local-one", "request-a", QUESTION, "Which branch?",
+                                               prompt_id="clarify-a")
+        self.approval = self.board.open_prompt("local-two", "request-b", APPROVAL, "make test", prompt_id="approval-b")
         self.act = RecordingAct()
 
     def answer(self, text: str):
@@ -66,11 +67,12 @@ class SessionControlTest(unittest.TestCase):
         reply = self.answer("/s 1 Use the main branch.")
         self.assertEqual((reply.text, reply.outcome), (session_text.ANSWERED_TEXT, "answered"))
         self.assertEqual(self.act.calls, [(client_module.SessionTarget(profile="default", session_id="local-one"),
-                                           client_module.AnswerQuestion(words="Use the main branch."))])
+                                           client_module.AnswerQuestion(prompt_id="clarify-a",
+                                                                        words="Use the main branch."))])
 
     def test_yes_and_no_are_words_to_a_question(self):
         self.answer("/s 1 yes")
-        self.assertEqual(self.act.calls[0][1], client_module.AnswerQuestion(words="yes"))
+        self.assertEqual(self.act.calls[0][1], client_module.AnswerQuestion(prompt_id="clarify-a", words="yes"))
 
     def test_yes_approves_once_and_no_denies(self):
         cases = {"/s 2 yes": (True, session_text.APPROVED_TEXT, "approved"),
@@ -81,7 +83,8 @@ class SessionControlTest(unittest.TestCase):
                 reply = self.answer(text)
                 self.assertEqual((reply.text, reply.outcome), (expected, outcome))
                 self.assertEqual(self.act.calls, [(client_module.SessionTarget(profile="coder", session_id="local-two"),
-                                                   client_module.AnswerApproval(approve=approve))])
+                                                   client_module.AnswerApproval(prompt_id="approval-b",
+                                                                                approve=approve))])
 
     def test_words_that_are_not_yes_or_no_do_not_fit_an_approval_and_nothing_is_sent(self):
         for text in ("/s 2 yes please", "/s 2 no, run ls -la instead", "/s 2 always"):

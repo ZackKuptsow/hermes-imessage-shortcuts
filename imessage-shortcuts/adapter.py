@@ -46,7 +46,8 @@ Session control is off unless the profile sets IMESSAGE_SHORTCUTS_SESSION_CONTRO
 question secret (docs/session-commands.md). While it is on, `POST /imessage/session` takes the
 `imessage-questions` plugin's four events under the question secret and keeps the board of
 switched-on sessions and their open prompts (`session_board`), texting each prompt as it
-opens; and a text whose first token is `/s` goes, once every check on the text has passed, to
+opens in the words the session's gateway holds for it, read through the gateway's client
+protocol, never in the words posted; and a text whose first token is `/s` goes, once every check on the text has passed, to
 `session_control` and never to the gateway: it lists the board, or answers, approves once,
 denies or stops one switched-on session through the gateway's own client protocol
 (`gateway_session_client`, a closed list of four methods). While it is off, both behave as
@@ -109,6 +110,9 @@ LOOPBACK_ADDRESSES = frozenset({"127.0.0.1", "::1"})
 MAX_MESSAGE_LENGTH = 4000
 PARTIAL_OVERFLOW_KEY = "partial_overflow"  # send_chunks's mark of a send that failed after earlier chunks landed
 PLATFORM_NAME = "imessage_shortcuts"
+# The session route's answer when a prompt's own copy could not be read from its session:
+# nothing was texted and nothing went on the board (docs/http-api.md, "Session events").
+PROMPT_NOT_READ_STATUS = 424
 QUESTION_PATH = "/imessage/question"
 ROUTED_FAILURE_TEXT = "Something went wrong reaching the household assistant, so that may not have been done."
 SEND_PATH = "/imessage/send"
@@ -565,10 +569,13 @@ class ImessageShortcutsAdapter(BasePlatformAdapter):
         question route answers them, under the question secret; 400 when malformed
         (`inbound.parse_session_event`). A 204 with X-Imessage-Dropped `session` for an event
         about a session that is not switched on, or `duplicate` for a prompt already open;
-        409 when the board is full. A prompt that opens is texted to the first handle on the
-        allow list: 202 when imsg reported `sent`, 502 with imsg's disposition when it did not,
-        and then the prompt leaves the board. Every other event taken is a 202. The log gets
-        the event's kind alone.
+        409 when the board is full. A prompt that opens is read from the session itself
+        (`_read_gateway_prompt`), and its gateway's own words are texted to the first handle
+        on the allow list, never the posted text: 202 when imsg reported `sent`, 502 with
+        imsg's disposition when it did not, and then the prompt leaves the board; 424 when the
+        session's attach failed or showed no one new prompt of the event's kind, with nothing
+        texted and nothing on the board. Every other event taken is a 202. The log gets the
+        event's kind alone, and for a 424 a bounded word on why.
         """
         settings = self._admit(request, as_a_question=True)
         if isinstance(settings, web.Response):
@@ -581,7 +588,14 @@ class ImessageShortcutsAdapter(BasePlatformAdapter):
         board = session_board.BOARD
         try:
             if isinstance(event, inbound.PromptOpened):
-                prompt = board.open_prompt(event.session_id, event.request_id, event.kind, event.text)
+                session = board.check_can_open(event.session_id, event.request_id)
+                read = await self._read_gateway_prompt(board, event, session)
+                if read.prompt is None:
+                    logger.warning(f"{LOG_PREFIX} refused a session event: no prompt to text ({read.reason})")
+                    return web.Response(status=PROMPT_NOT_READ_STATUS)
+                # Checked again: the board may have changed while the gateway was read.
+                prompt = board.open_prompt(event.session_id, event.request_id, event.kind, read.prompt.text,
+                                           prompt_id=read.prompt.prompt_id, choices=read.prompt.choices)
                 return await self._text_prompt(settings, board, prompt)
             if isinstance(event, inbound.SessionOn):
                 board.switch_on(event.session_id, event.profile, event.label)
@@ -598,6 +612,21 @@ class ImessageShortcutsAdapter(BasePlatformAdapter):
             return web.Response(status=409)
         logger.info(f"{LOG_PREFIX} took a session event: {inbound.session_event_name(event)}")
         return web.Response(status=202)
+
+    @staticmethod
+    async def _read_gateway_prompt(board: session_board.SessionBoard, event: inbound.PromptOpened,
+                                   session: session_board.SwitchedOnSession) -> gateway_session_client.PromptRead:
+        """The gateway's own copy of the prompt *event* reports, read from the session off the event loop.
+
+        The one open prompt of the event's kind that the board has not numbered for the
+        session already (`gateway_session_client.read_new_prompt`, which waits a bounded while
+        for the gateway to record it); the event's own text plays no part.
+        """
+        target = gateway_session_client.SessionTarget(profile=session.profile, session_id=session.session_id)
+        kind = (gateway_session_client.HERMES_APPROVAL_KIND if event.kind is session_board.PromptKind.APPROVAL
+                else gateway_session_client.HERMES_QUESTION_KIND)
+        return await asyncio.to_thread(gateway_session_client.read_new_prompt, target, kind,
+                                       board.numbered_prompt_ids(event.session_id))
 
     async def _text_prompt(self, settings: StartupSettings, board: session_board.SessionBoard,
                            prompt: session_board.OpenPrompt) -> web.Response:
