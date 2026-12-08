@@ -50,7 +50,7 @@ opens in the words the session's gateway holds for it, read through the gateway'
 protocol, never in the words posted; and a text whose first token is `/s` goes, once every check on the text has passed, to
 `session_control` and never to the gateway: it lists the board, or answers, approves once,
 denies or stops one switched-on session through the gateway's own client protocol
-(`gateway_session_client`, a closed list of four methods). While it is off, both behave as
+(`gateway_session_client`, a closed list of five methods). While it is off, both behave as
 before: the route answers 404 and `/s` reaches the model as words.
 
 Nothing here logs a text, a handle or the secret.
@@ -569,13 +569,14 @@ class ImessageShortcutsAdapter(BasePlatformAdapter):
         question route answers them, under the question secret; 400 when malformed
         (`inbound.parse_session_event`). A 204 with X-Imessage-Dropped `session` for an event
         about a session that is not switched on, or `duplicate` for a prompt already open;
-        409 when the board is full. A prompt that opens is read from the session itself
-        (`_read_gateway_prompt`), and its gateway's own words are texted to the first handle
-        on the allow list, never the posted text: 202 when imsg reported `sent`, 502 with
-        imsg's disposition when it did not, and then the prompt leaves the board; 424 when the
-        session's attach failed or showed no one new prompt of the event's kind, with nothing
-        texted and nothing on the board. Every other event taken is a 202. The log gets the
-        event's kind alone, and for a 424 a bounded word on why.
+        409 when the board is full or a batch would pass its cap. A prompt that opens is read
+        from the session itself (`_read_gateway_prompt`): one prompt, or each question of one
+        batch request. The gateway's own words go to the first handle on the allow list in one
+        text, never the posted text: 202 when imsg reported `sent`, 502 with imsg's disposition
+        when it did not, and then what opened leaves the board; 424 when the session's attach
+        failed or showed nothing new of the event's kind that the event could be told is its
+        own, with nothing texted and nothing on the board. Every other event taken is a 202.
+        The log gets the event's kind alone, and for a 424 a bounded word on why.
         """
         settings = self._admit(request, as_a_question=True)
         if isinstance(settings, web.Response):
@@ -590,13 +591,13 @@ class ImessageShortcutsAdapter(BasePlatformAdapter):
             if isinstance(event, inbound.PromptOpened):
                 session = board.check_can_open(event.session_id, event.request_id)
                 read = await self._read_gateway_prompt(board, event, session)
-                if read.prompt is None:
+                if not read.prompts:
                     logger.warning(f"{LOG_PREFIX} refused a session event: no prompt to text ({read.reason})")
                     return web.Response(status=PROMPT_NOT_READ_STATUS)
-                # Checked again: the board may have changed while the gateway was read.
-                prompt = board.open_prompt(event.session_id, event.request_id, event.kind, read.prompt.text,
-                                           prompt_id=read.prompt.prompt_id, choices=read.prompt.choices)
-                return await self._text_prompt(settings, board, prompt)
+                # Checked again: the board may have changed while the gateway was read. A batch
+                # opens one prompt per question, or none when it would pass the cap.
+                prompts = board.open_prompts(event.session_id, event.request_id, event.kind, read.prompts)
+                return await self._text_prompts(settings, board, prompts)
             if isinstance(event, inbound.SessionOn):
                 board.switch_on(event.session_id, event.profile, event.label)
             elif isinstance(event, inbound.SessionOff):
@@ -618,9 +619,10 @@ class ImessageShortcutsAdapter(BasePlatformAdapter):
                                    session: session_board.SwitchedOnSession) -> gateway_session_client.PromptRead:
         """The gateway's own copy of the prompt *event* reports, read from the session off the event loop.
 
-        The one open prompt of the event's kind that the board has not numbered for the
-        session already (`gateway_session_client.read_new_prompt`, which waits a bounded while
-        for the gateway to record it); the event's own text plays no part.
+        The one open prompt of the event's kind, or for a question the one batch request, that
+        the board has not numbered for the session already
+        (`gateway_session_client.read_new_prompt`, which waits a bounded while for the gateway
+        to record it); the event's own text plays no part.
         """
         target = gateway_session_client.SessionTarget(profile=session.profile, session_id=session.session_id)
         kind = (gateway_session_client.HERMES_APPROVAL_KIND if event.kind is session_board.PromptKind.APPROVAL
@@ -628,16 +630,17 @@ class ImessageShortcutsAdapter(BasePlatformAdapter):
         return await asyncio.to_thread(gateway_session_client.read_new_prompt, target, kind,
                                        board.numbered_prompt_ids(event.session_id))
 
-    async def _text_prompt(self, settings: StartupSettings, board: session_board.SessionBoard,
-                           prompt: session_board.OpenPrompt) -> web.Response:
-        """Text a prompt that just opened; when it cannot go out, take it off the board again."""
-        session = board.session_for(prompt.session_id)
-        text = session_text.compose_prompt_text(prompt, session.label if session else "")
+    async def _text_prompts(self, settings: StartupSettings, board: session_board.SessionBoard,
+                            prompts: tuple[session_board.OpenPrompt, ...]) -> web.Response:
+        """Text what one event opened, in one text; when it cannot go out, take all of it off the board again."""
+        session = board.session_for(prompts[0].session_id)
+        text = session_text.compose_prompts_text(prompts, session.label if session else "")
         # A command to approve must read as the session will run it, so it skips the Markdown strip.
-        as_written = prompt.kind is session_board.PromptKind.APPROVAL
+        as_written = prompts[0].kind is session_board.PromptKind.APPROVAL
         sent = await self._send_text(settings, settings.allowed[0], text, as_written=as_written)
         if not sent.result.success:
-            board.forget_prompt(prompt.number)
+            for prompt in prompts:
+                board.forget_prompt(prompt.number)
             if isinstance(sent.refusal, imsg.UnsendableTextRefusedError):
                 logger.warning(f"{LOG_PREFIX} refused a session event: its text cannot be sent")
                 return web.Response(status=400)

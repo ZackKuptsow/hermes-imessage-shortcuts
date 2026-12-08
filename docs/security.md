@@ -104,15 +104,22 @@ default ([session-commands.md](session-commands.md)):
   board.
 - It reaches the session through the gateway's own client protocol, the way the CLI and the
   TUI do: a ticket from the gateway's control socket naming the session's own profile, never a
-  host-wide one. The code that speaks to the gateway holds a closed list of four methods. The
-  words texted for a prompt are the gateway's own, read from the session when it opens, and
-  an answer goes only to the prompt whose id was recorded with its number, while the attach
-  still shows it open.
+  host-wide one. The code that speaks to the gateway holds a closed list of five methods
+  (attach, answer a question, lock one question of a batch, answer an approval, interrupt),
+  and never answers a server request with a frame of its own. The words texted for a prompt
+  are the gateway's own, read from the session when it opens, and an answer goes only to the
+  prompt whose id was recorded with its number (for a batch question, its request's id and
+  its question id), while the attach still shows it open. A password or secret request the
+  session sends its viewers is never read or texted.
+- A batch question's words reach the attach as the clarify tool's display copy, which Hermes
+  redacts only while the profile's `security.redact_secrets` is on, so the listener passes
+  each question and choice through Hermes's own redaction forced on, as Hermes's human-input
+  hooks do for a plugin, and texts nothing when that fails.
 - The phone is the guard, as it is for every text. An answer is free text, so someone holding
   your unlocked phone could answer a switched-on session's question and then approve the
   command it leads to. An agent in the asking profile with a shell could switch its own
   session on, or post that a prompt opened, as it can already post a question. The words it
   posts are never texted: the listener texts the question or command the session's gateway
   holds, as Hermes redacted it, and records that prompt's own id, so a `/s 4 yes` approves the
-  command you read and no other. When the gateway shows no one new prompt of that kind,
-  nothing is texted.
+  command you read and no other. When the gateway shows nothing new of that kind, or more than
+  one new thing, nothing is texted.

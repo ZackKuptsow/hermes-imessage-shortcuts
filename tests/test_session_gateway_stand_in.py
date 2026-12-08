@@ -44,6 +44,12 @@ def approval_prompt() -> dict:
             "description": "", "choices": ["once", "deny", "session", "always"]}
 
 
+def batch_questions(*texts: str) -> list[dict]:
+    """A batch request's questions as `gateway/session_clarify_batch.py` sends them (`_QUESTION_KEYS`)."""
+    return [{"qid": f"q{index}", "question": text, "choices": ["main", "staging"] if index == 0 else [],
+             "multi_select": False} for index, text in enumerate(texts or ("Which branch?",))]
+
+
 class StandInGateway:
     """A gateway's control socket and its WebSocket, as Hermes's client meets them."""
 
@@ -54,12 +60,17 @@ class StandInGateway:
             "session.resume": {"session_id": SESSION_ID, "execution_generation": 3, "prompts": prompts,
                                "messages": []},
             "clarify.respond": {"status": "resolved", "prompt_id": "clarify-1"},
+            "clarify.lock": {},  # answered by `lock`, from the open requests
             "approval.respond": {"status": "resolved", "prompt_id": "approval-1"},
             "session.interrupt": {"execution_state": "idle"},
         }
         self.refusals: dict[str, str] = {}
         # Prompt lists the attaches show in turn, before the standing ones: a prompt recorded late.
         self.prompts_in_turn: list[list[dict]] = []
+        # The owner's open server requests, as `gateway/session_server_requests.py` keeps them
+        # (`_Pending`): method, params as sent, and for a batch its qids and the answers locked.
+        self.open: dict[str, dict] = {}
+        self.settled: dict[str, dict] = {}
         self.origins: list[str | None] = []
         self.paths: list[str] = []
         self.requests: list[tuple[str, dict]] = []
@@ -116,19 +127,57 @@ class StandInGateway:
         self.redeemed.append(tickets[0])
         return PROTOCOL
 
+    def ask(self, request_id: str, method: str, questions: list[dict] | None = None, **params) -> None:
+        """Open a server request on the session, as `_ask` does; a `clarify` one is a batch of *questions*."""
+        sent = {"session_id": SESSION_ID, **({"questions": questions} if questions is not None else {}), **params}
+        self.open[request_id] = {"method": method, "params": sent, "locked": {},
+                                 "qids": [question["qid"] for question in questions] if questions else None}
+
+    def open_requests(self) -> list[dict]:
+        """`open_requests(events, session_id)`: each waiting request as its frame carried it, plus the locks so far."""
+        return [{"id": request_id, "method": pending["method"],
+                 "params": {**pending["params"], "answers": dict(pending["locked"])} if pending["locked"]
+                 else dict(pending["params"])} for request_id, pending in self.open.items()]
+
+    def lock(self, params: dict, attached: bool) -> dict:
+        """`clarify_lock` and `lock_answer`: only a viewer attached to the session may lock; the last lock settles."""
+        if set(params) - {"request_id", "question_id", "answer", "profile"}:
+            raise ValueError("invalid_params")  # the dispatcher refuses a key ClarifyLockParams does not declare
+        request_id, question_id = params.get("request_id"), params.get("question_id")
+        if not isinstance(request_id, str) or not request_id or not isinstance(question_id, str) or not question_id:
+            raise ValueError("invalid_params")
+        pending = self.open.get(request_id)
+        if pending is None or pending["qids"] is None or not attached:
+            return {"status": "expired"}
+        if question_id not in pending["qids"]:
+            raise ValueError("invalid_params")
+        pending["locked"][question_id] = params.get("answer", "")
+        remaining = [qid for qid in pending["qids"] if qid not in pending["locked"]]
+        if not remaining:
+            self.settled[request_id] = {"answers": self.open.pop(request_id)["locked"], "outcome": "submitted"}
+        return {"status": "ok", "remaining": remaining}
+
     async def serve_socket(self, connection) -> None:
+        attached = False  # whether this connection is one of the session's viewers (`may_settle`)
         async for raw in connection:
             frame = json.loads(raw)
             method, params = frame["method"], frame.get("params", {})
             self.requests.append((method, params))
+            reply = {"jsonrpc": "2.0", "id": frame["id"]}
             if method in self.refusals or method not in self.answers:
                 reason = self.refusals.get(method, "unknown_method")
-                reply = {"jsonrpc": "2.0", "id": frame["id"], "error": {"code": 4001, "message": reason}}
-            elif method == "session.resume" and self.prompts_in_turn:
-                result = {**self.answers[method], "prompts": self.prompts_in_turn.pop(0)}
-                reply = {"jsonrpc": "2.0", "id": frame["id"], "result": result}
+                reply["error"] = {"code": 4001, "message": reason}
+            elif method == "session.resume":
+                attached = attached or params.get("session_id") == SESSION_ID
+                prompts = self.prompts_in_turn.pop(0) if self.prompts_in_turn else self.answers[method]["prompts"]
+                reply["result"] = {**self.answers[method], "prompts": prompts, "open_requests": self.open_requests()}
+            elif method == "clarify.lock":
+                try:
+                    reply["result"] = self.lock(params, attached)
+                except ValueError as error:
+                    reply["error"] = {"code": 4002, "message": str(error)}
             else:
-                reply = {"jsonrpc": "2.0", "id": frame["id"], "result": self.answers[method]}
+                reply["result"] = self.answers[method]
             await connection.send(json.dumps(reply))
 
     def methods(self) -> list[str]:
@@ -152,7 +201,7 @@ class StandInGatewayTest(unittest.IsolatedAsyncioTestCase):
         self.default_profile_id = f"profile-id-of-{self.root.name}"
         self.profile_ids = {self.root: self.default_profile_id, self.texting_home: "profile-id-of-imessage"}
         self.client = client_module.GatewaySessionClient(find_endpoint=self.find_endpoint,
-                                                         prompt_wait_delays=(0, 0, 0))
+                                                         prompt_wait_delays=(0, 0, 0), redact=str.strip)
         # Anything here that would derive a real profile home, or start a gateway, fails loudly instead.
         for target in ("hermes_cli.profiles.get_profile_dir", "hermes_cli.gateway_runtime.ensure_gateway_runtime"):
             refused = mock.patch(target, side_effect=AssertionError(f"{target} must not run in this suite"))
@@ -232,8 +281,8 @@ class StandInGatewayTest(unittest.IsolatedAsyncioTestCase):
         gateway = await self.start_gateway([approval_prompt(), clarify_prompt("clarify-4", "Main or staging?",
                                                                               ["main", "staging"])])
         read = await self.read()
-        self.assertEqual(read.prompt, client_module.GatewayPrompt(prompt_id="clarify-4", text="Main or staging?",
-                                                                  choices=("main", "staging")))
+        self.assertEqual(read.prompts, (client_module.GatewayPrompt(prompt_id="clarify-4", text="Main or staging?",
+                                                                    choices=("main", "staging")),))
         self.assertEqual(gateway.requests, [("session.resume", {"session_id": SESSION_ID, "omit_messages": True})])
         self.assertEqual(gateway.ticket_requests, [
             {"profile_id": self.default_profile_id, "instance_id": INSTANCE_ID, "purpose": "interactive"}])
@@ -241,15 +290,15 @@ class StandInGatewayTest(unittest.IsolatedAsyncioTestCase):
     async def test_a_prompt_recorded_after_the_event_is_waited_for_on_one_connection(self):
         gateway = await self.start_gateway([clarify_prompt("clarify-6")])
         gateway.prompts_in_turn = [[], [approval_prompt()]]
-        read = await self.read()
-        self.assertEqual(read.prompt.prompt_id, "clarify-6")
+        (prompt,) = (await self.read()).prompts
+        self.assertEqual(prompt.prompt_id, "clarify-6")
         self.assertEqual(gateway.methods(), ["session.resume"] * 3)
         self.assertEqual((gateway.paths, len(gateway.redeemed)), (["/api/ws"], 1))
 
     async def test_a_read_that_finds_no_new_prompt_gives_none_after_its_bounded_wait(self):
         gateway = await self.start_gateway([clarify_prompt("clarify-1")])
         read = await self.read(numbered=frozenset({"clarify-1"}))
-        self.assertEqual(read, client_module.PromptRead(None, client_module.NO_OPEN_PROMPT))
+        self.assertEqual(read, client_module.PromptRead((), client_module.NO_OPEN_PROMPT))
         self.assertEqual(gateway.methods(), ["session.resume"] * 4)
 
     # --- a reply settles the recorded prompt and no other ------------------------------
@@ -266,6 +315,73 @@ class StandInGatewayTest(unittest.IsolatedAsyncioTestCase):
         result = await self.act(client_module.AnswerQuestion(prompt_id="clarify-1", words=ANSWER))
         self.assertEqual(result.outcome, client_module.Outcome.NOT_OPEN)
         self.assertEqual(gateway.methods(), ["session.resume"])
+
+    # --- a batch request: read from open_requests, answered with clarify.lock ------------
+
+    async def test_the_live_shape_is_read_through_hermess_own_client_bound_to_its_request_and_qid(self):
+        gateway = await self.start_gateway([])
+        gateway.ask("srq-0123456789ab", "clarify", batch_questions(" Which branch? "))
+        read = await self.read()
+        self.assertEqual(read.prompts, (client_module.GatewayPrompt(
+            prompt_id="srq-0123456789ab", text="Which branch?", choices=("main", "staging"), question_id="q0"),))
+        self.assertEqual(gateway.methods(), ["session.resume"])
+
+    async def test_each_answer_locks_its_own_question_and_the_last_lock_settles_the_request(self):
+        gateway = await self.start_gateway([])
+        gateway.ask("srq-0123456789ab", "clarify", batch_questions("Which branch?", "Which file?"))
+        first = await self.act(client_module.LockAnswer(request_id="srq-0123456789ab", question_id="q1",
+                                                        words="README.md"))
+        again = await self.act(client_module.LockAnswer(request_id="srq-0123456789ab", question_id="q1",
+                                                        words="NOTES.md"))
+        self.assertEqual((first.outcome, again.outcome), (client_module.Outcome.DONE, client_module.Outcome.DONE))
+        self.assertEqual(list(gateway.open), ["srq-0123456789ab"])  # one question still unanswered
+        last = await self.act(client_module.LockAnswer(request_id="srq-0123456789ab", question_id="q0", words=ANSWER))
+        self.assertEqual(last.outcome, client_module.Outcome.DONE)
+        self.assertEqual(gateway.settled, {"srq-0123456789ab": {"answers": {"q1": "NOTES.md", "q0": ANSWER},
+                                                                "outcome": "submitted"}})
+        self.assertEqual(gateway.requests[-1], ("clarify.lock", {"request_id": "srq-0123456789ab",
+                                                                 "question_id": "q0", "answer": ANSWER}))
+        self.assertEqual(gateway.methods(), ["session.resume", "clarify.lock"] * 3)
+        late = await self.act(client_module.LockAnswer(request_id="srq-0123456789ab", question_id="q0", words=ANSWER))
+        self.assertEqual(late.outcome, client_module.Outcome.NOT_OPEN)
+        self.assertEqual(gateway.methods()[-1], "session.resume")
+
+    async def test_the_stand_in_lets_only_an_attached_viewer_lock(self):
+        # The source's rule (`may_settle`), shown on the stand-in itself with Hermes's own client.
+        gateway = await self.start_gateway([])
+        gateway.ask("srq-0123456789ab", "clarify", batch_questions())
+        endpoint = await asyncio.to_thread(self.find_endpoint, "default")
+
+        async def lock_without_attaching():
+            async with client_module.connect_hermes_gateway(endpoint) as client:
+                return await client.rpc("clarify.lock", request_id="srq-0123456789ab", question_id="q0", answer="x")
+        # In a thread of its own, as the plugin's client runs: the stand-in serves on this loop.
+        self.assertEqual(await asyncio.to_thread(asyncio.run, lock_without_attaching()), {"status": "expired"})
+        self.assertEqual((list(gateway.open), gateway.settled), (["srq-0123456789ab"], {}))
+
+    async def test_a_request_withdrawn_before_the_lock_lands_reads_as_not_open(self):
+        gateway = await self.start_gateway([])
+        gateway.ask("srq-0123456789ab", "clarify", batch_questions())
+        original = gateway.lock
+
+        def withdrawn_first(params, attached):
+            gateway.open.clear()  # the turn timed out between the attach and the lock
+            return original(params, attached)
+        gateway.lock = withdrawn_first
+        result = await self.act(client_module.LockAnswer(request_id="srq-0123456789ab", question_id="q0", words=ANSWER))
+        self.assertEqual(result.outcome, client_module.Outcome.NOT_OPEN)
+        self.assertEqual(gateway.methods(), ["session.resume", "clarify.lock"])
+
+    async def test_sudo_and_secret_requests_are_never_read_or_answered(self):
+        gateway = await self.start_gateway([])
+        gateway.ask("srq-aaaaaaaaaaaa", "sudo", prompt="Password:")
+        gateway.ask("srq-bbbbbbbbbbbb", "secret", prompt="Token:", env_var="X")
+        self.assertEqual(await self.read(), client_module.PromptRead((), client_module.NO_OPEN_PROMPT))
+        for request_id in ("srq-aaaaaaaaaaaa", "srq-bbbbbbbbbbbb"):
+            result = await self.act(client_module.LockAnswer(request_id=request_id, question_id="q0", words="x"))
+            self.assertEqual(result.outcome, client_module.Outcome.NOT_OPEN)
+        self.assertEqual(set(gateway.methods()), {"session.resume"})
+        self.assertEqual(len(gateway.open), 2)
 
     async def test_a_gateway_refusal_fails_with_its_bounded_code(self):
         gateway = await self.start_gateway([clarify_prompt()])
@@ -343,6 +459,7 @@ class HermesNamesTest(unittest.TestCase):
         sent = {
             "session.resume": {"session_id": SESSION_ID, "omit_messages": True},
             "clarify.respond": {**ids, "answer": ANSWER},
+            "clarify.lock": {"request_id": "srq-0123456789ab", "question_id": "q0", "answer": ANSWER},
             "approval.respond": {**ids, "choice": "once"},
             "session.interrupt": {"session_id": SESSION_ID, "execution_generation": 2},
         }
@@ -351,6 +468,68 @@ class HermesNamesTest(unittest.TestCase):
             with self.subTest(method=method):
                 self.assertEqual(canonical_param_problems(CANONICAL_METHODS[method], params), [])
                 self.assertNotEqual(canonical_param_problems(CANONICAL_METHODS[method], {**params, "x": 1}), [])
+
+    def test_clarify_locks_parameter_names_and_answers_are_hermess_own(self):
+        # An upgrade that renames a parameter or a status turns this red, not the phone.
+        from tui_gateway.contracts.prompt_voice import ClarifyLockParams, ClarifyLockResult, ClarifyLockStatus
+
+        self.assertLessEqual({"request_id", "question_id", "answer"}, set(ClarifyLockParams.model_fields))
+        self.assertEqual({status.value for status in ClarifyLockStatus}, {"ok", "expired"})
+        self.assertEqual(client_module.LOCKED_STATUS, ClarifyLockStatus.ok.value)
+        self.assertIn("remaining", ClarifyLockResult.model_fields)
+        lock = self.source("gateway.session_clarify_lock")
+        for line in ("params.get('request_id'), params.get('question_id')", "answer = params.get('answer', '')",
+                     "return {'status': 'expired'}", "return {'status': 'ok', 'remaining': remaining}",
+                     "return may_settle(authority, actor, session_id, events)"):
+            with self.subTest(line=line):
+                self.assertIn(line, lock)
+
+    def test_a_batch_is_one_clarify_request_the_attach_lists_under_open_requests(self):
+        batch = self.source("gateway.session_clarify_batch")
+        self.assertIn('_QUESTION_KEYS = ("qid", "question", "choices", "multi_select")', batch)
+        self.assertIn('"clarify", {"questions": wire}', batch)
+        self.assertEqual(client_module.HERMES_BATCH_METHOD, "clarify")
+        requests = self.source("gateway.session_server_requests")
+        self.assertIn('return [{"id": rid, "method": p.method,', requests)
+        self.assertIn('pending = _Pending(session_id, qids, events, method, {"session_id": session_id, **params}, replay)',
+                      requests)
+        self.assertIn("'open_requests': open_requests(", self.source("gateway.session_controls"))
+
+    def test_a_batchs_words_are_not_force_redacted_so_the_plugin_forces_hermess_own_redaction(self):
+        # The clarify tool hands every surface a display copy redacted only while redaction is on
+        # (`prose`, no force); the human-input hooks force it. The plugin forces it, as the hooks do.
+        clarify = self.source("tools.clarify_tool")
+        self.assertIn("for text in (redact_approval_display(t, prose=True) for t in texts):", clarify)
+        self.assertIn("reply = callback(shown)", clarify)
+        hooks = next(source for source in (self.source(name, missing="") for name in
+                                           ("approval.human_input_hooks", "tools.human_input_hooks"))
+                     if "def _redacted(" in source)
+        self.assertIn("return redact_approval_display(text, force=True)", hooks)
+        self.assertEqual(inspect.getsource(client_module.hermes_display_redaction).count(
+            "redact_approval_display(text, force=True)"), 1)
+        self.assertIs(client_module.DEFAULT_CLIENT._redact, client_module.hermes_display_redaction)
+
+    def test_the_forced_redaction_masks_a_credential_whatever_the_setting(self):
+        credential = "x7" * 12
+        with mock.patch.dict(os.environ, {"HERMES_REDACT_SECRETS": "false"}):
+            shown = client_module.hermes_display_redaction(f"Run it with --password={credential}?")
+        self.assertNotIn(credential, shown)
+        self.assertTrue(shown.startswith("Run it with --password="))
+
+    @staticmethod
+    def source(module: str, missing: str | None = None) -> str:
+        """A Hermes module's source, read and not imported (some are the gateway's own entry modules)."""
+        from importlib.util import find_spec
+
+        try:
+            spec = find_spec(module)
+        except ModuleNotFoundError:
+            spec = None
+        if spec is None or spec.origin is None:
+            if missing is None:
+                raise AssertionError(f"{module} is not in this Hermes")
+            return missing
+        return Path(spec.origin).read_text(encoding="utf-8")
 
 
 if __name__ == "__main__":

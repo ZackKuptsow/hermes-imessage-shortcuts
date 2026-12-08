@@ -2,8 +2,9 @@
 
 The listener hands over a text whose first token is `/s` once every check on the text has
 passed, and the text never reaches the gateway as a turn. This reads the board, never changes
-it, and asks the gateway client for at most one action: answer a question, approve once or
-deny an approval, or stop a session. Every outcome is one line from `session_text`.
+it, and asks the gateway client for at most one action: answer a question (or lock one
+question of a batch), approve once or deny an approval, or stop a session. Every outcome is
+one line from `session_text`.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from .gateway_session_client import (
     ActionResult,
     AnswerApproval,
     AnswerQuestion,
+    LockAnswer,
     Outcome,
     SessionAction,
     SessionTarget,
@@ -70,7 +72,8 @@ async def reply_to_prompt(command: session_grammar.PromptReply, board: SessionBo
     """Answer, approve or deny prompt *command.number*, as its kind allows.
 
     The action names the gateway's id the board recorded for that number, so it can settle
-    only the prompt whose words were texted.
+    only the prompt whose words were texted: a question of a batch request is locked by its
+    request's id and its own question id, any other question answered by its prompt id.
     """
     prompt = board.prompt(command.number)
     session = board.session_for(prompt.session_id) if prompt is not None else None
@@ -84,7 +87,8 @@ async def reply_to_prompt(command: session_grammar.PromptReply, board: SessionBo
         done = (SessionReply(session_text.APPROVED_TEXT, "approved") if action.approve
                 else SessionReply(session_text.DENIED_TEXT, "denied"))
     else:
-        action = AnswerQuestion(prompt_id=prompt.prompt_id, words=command.words)
+        action = (LockAnswer(request_id=prompt.prompt_id, question_id=prompt.question_id, words=command.words)
+                  if prompt.question_id else AnswerQuestion(prompt_id=prompt.prompt_id, words=command.words))
         done = SessionReply(session_text.ANSWERED_TEXT, "answered")
     target = SessionTarget(profile=session.profile, session_id=session.session_id)
     return reply_for(await asyncio.to_thread(act, target, action), done)

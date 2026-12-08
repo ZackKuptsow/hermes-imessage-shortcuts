@@ -81,19 +81,23 @@ Then:
 - `202`: taken. For `prompt_opened` it also means the prompt's text went out, to the first
   handle on the allow list, with imsg reporting `sent`. That text holds the words the
   session's gateway holds for the prompt, read from the session itself, never the posted
-  `text`.
+  `text`: one prompt, or every question of one batch request, each under its own number, in
+  one text.
 - `204` with `X-Imessage-Dropped: session`: the event is about a session that is not switched
   on. Nothing changed and nothing was texted.
 - `204` with `X-Imessage-Dropped: duplicate`: a `prompt_opened` for a prompt already open
   under the same `request_id`. It is not texted again.
-- `409`: the board is full (8 sessions, or 16 open prompts). Nothing changed.
+- `409`: the board is full (8 sessions, or 16 open prompts), or a batch's questions would
+  pass 16 open prompts. Nothing changed and nothing was texted.
 - `424`: a `prompt_opened` whose prompt could not be read from the session: the gateway could
   not be found or reached, refused the attach, or showed, within about 10 seconds, no single
-  open prompt of the event's kind that the board had not already numbered. Nothing was
-  texted and nothing changed. The body is empty.
+  new thing of the event's kind that the board had not already numbered (an open prompt, or
+  for a question one batch request under `open_requests`), or one without usable ids or words,
+  or a batch whose words could not be redacted. Nothing was texted and nothing changed. The
+  body is empty.
 - `502`: the prompt's text could not be sent, with imsg's disposition in the same JSON body
-  as `/imessage/send`, never the text. The prompt is taken off the board again, so a retry
-  opens it under a new number.
+  as `/imessage/send`, never the text. What it opened is taken off the board again, so a retry
+  opens it under new numbers.
 
 Nothing of an event is logged but its kind (and for a `424`, one fixed word or an error's
 type on why), and no answer carries a question, a command, a label, an id or a handle.

@@ -1,13 +1,14 @@
 """The texts session control sends to the owner's phone, composed here and nowhere else.
 
 A switched-on session's prompt goes out as its number, the session's label, the question or
-the command, and the reply that answers it. `/s` gets the list, and every other outcome one
-fixed line. Plain text, with no Markdown: Messages shows it as literal characters.
+the command, and the reply that answers it; a batch of questions goes out as one text listing
+each under its own number. `/s` gets the list, and every other outcome one fixed line. Plain
+text, with no Markdown: Messages shows it as literal characters.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 
 from .session_board import OpenPrompt, PromptKind, SwitchedOnSession
 
@@ -32,6 +33,14 @@ def one_line_label(label: str) -> str:
     return " ".join(label.split()) or UNLABELLED
 
 
+def question_body(prompt: OpenPrompt) -> str:
+    """A question as the gateway holds it, trimmed, with its offered choices after it one to a line."""
+    body = prompt.text.strip()
+    if prompt.choices:
+        body += "\nChoices:" + "".join(f"\n- {' '.join(choice.split())}" for choice in prompt.choices)
+    return body
+
+
 def compose_prompt_text(prompt: OpenPrompt, label: str) -> str:
     """The text for one open prompt of the session labelled *label*.
 
@@ -40,14 +49,27 @@ def compose_prompt_text(prompt: OpenPrompt, label: str) -> str:
     as the session will run it. A question's offered choices follow it, one to a line.
     """
     lead = f"{prompt.kind.value.capitalize()} {prompt.number} from {one_line_label(label)}:"
-    body = prompt.text.strip()
     if prompt.kind is PromptKind.APPROVAL:
+        body = prompt.text.strip()
         reply = f"To run it once: /s {prompt.number} yes\nTo deny it: /s {prompt.number} no"
     else:
+        body = question_body(prompt)
         reply = f"To answer: /s {prompt.number} your answer"
-        if prompt.choices:
-            body += "\nChoices:" + "".join(f"\n- {' '.join(choice.split())}" for choice in prompt.choices)
     return f"{lead}\n{body}\n\n{reply}"
+
+
+def compose_prompts_text(prompts: Sequence[OpenPrompt], label: str) -> str:
+    """The one text for what one event opened: a prompt alone as `compose_prompt_text`, or a batch of questions.
+
+    A batch lists each question under its own number, with its choices, and says that each
+    needs its own answer.
+    """
+    if len(prompts) == 1:
+        return compose_prompt_text(prompts[0], label)
+    lead = f"{len(prompts)} questions from {one_line_label(label)}:"
+    blocks = [f"Question {prompt.number}:\n{question_body(prompt)}" for prompt in prompts]
+    replies = ", ".join(f"/s {prompt.number} your answer" for prompt in prompts)
+    return "\n\n".join((lead, *blocks, f"Each needs its own answer: {replies}"))
 
 
 def compose_session_list(listed: Iterable[tuple[SwitchedOnSession, tuple[OpenPrompt, ...]]]) -> str:

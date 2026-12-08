@@ -194,11 +194,13 @@ settings `host` and `port` follow the listener's if you moved it off `127.0.0.1:
 
 With `IMESSAGE_SHORTCUTS_SESSION_CONTROL=on` beside the question secret in the texting
 profile, type `/text on` in a session at the Mac (the CLI, the TUI or Desktop) to switch it
-on. Its question or approval request is then texted at once with a number, and a reply such
-as `/s 3 use main`, `/s 4 yes` or `/s stop 2` answers it, approves it once, denies it or stops
+on. Its question or approval request is then texted at once with a number (several questions
+asked together come in one text, each with its own number), and a reply such as
+`/s 3 use main`, `/s 4 yes` or `/s stop 2` answers it, approves it once, denies it or stops
 the session, without either model seeing the text. `/text off` switches it off, and a session
 never switched on keeps everything above: its question is texted after the delay, and a reply
-by text never reaches it. It has not yet run against a real gateway.
+by text never reaches it. It has not yet run end to end: its gateway client has read and
+answered one throwaway session's question from a script, with Zack at the Mac.
 [docs/session-commands.md](docs/session-commands.md) has the commands, the replies `/text`
 gives, what a text cannot do, and what is not proven.
 

@@ -21,6 +21,7 @@ from test_session_route import (
     SESSION_ID,
     TO_ARGUMENT_PREFIX,
     SessionHarness,
+    prompt_opened,
     session_on,
 )
 
@@ -130,6 +131,22 @@ class SessionRoutingTest(SessionHarness):
         self.assertEqual([action for _, action in self.actions], [
             self.client_module.AnswerQuestion(prompt_id=FIRST_QUESTION_ID, words=ANSWER),
             self.client_module.AnswerQuestion(prompt_id="question-at-the-gateway-2", words="the README")])
+
+    async def test_each_question_of_a_batch_is_answered_by_its_own_number_with_a_lock_on_its_qid(self):
+        adapter = await self.start_adapter()
+        await self.event(session_on())
+        request_id = self.gateway_asks(("Which branch?", ("main", "staging")), ("Which file?", ()),
+                                       ("Run the tests first?", ()))
+        self.assertEqual((await self.event(prompt_opened()))[0], 202)
+        self.record.unlink()  # the batch's own text
+        for text in ("/s 2 the README", f"/s 1 {ANSWER}", "/s 3 yes"):
+            await self.post_and_settle(adapter, text)
+        self.assertEqual([action for _, action in self.actions], [
+            self.client_module.LockAnswer(request_id=request_id, question_id="q1", words="the README"),
+            self.client_module.LockAnswer(request_id=request_id, question_id="q0", words=ANSWER),
+            self.client_module.LockAnswer(request_id=request_id, question_id="q2", words="yes")])
+        self.assertEqual(self.sent_texts(), [self.session_text.ANSWERED_TEXT] * 3)
+        adapter.handle_message.assert_not_awaited()
 
     async def test_a_gateway_failure_texts_the_fixed_line(self):
         adapter = await self.start_adapter()

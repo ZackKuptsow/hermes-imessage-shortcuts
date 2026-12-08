@@ -71,6 +71,7 @@ class SessionHarness(AdapterHarness):
         # The gateway the listener reads a prompt's own words from: a stand-in, never a socket.
         self.gateway = FakeGateway(prompts=[])
         self.gateway_prompts = self.gateway.answers["session.resume"]["prompts"]
+        self.gateway_requests = self.gateway.answers["session.resume"]["open_requests"]
         self.gateway_ids = itertools.count(1)
         client_patch = mock.patch.object(self.client_module, "DEFAULT_CLIENT", self.gateway.client())
         client_patch.start()
@@ -92,6 +93,19 @@ class SessionHarness(AdapterHarness):
             self.gateway_prompts.append({"kind": "clarify", "prompt_id": prompt_id, "execution_generation": 2,
                                          "question": text, "choices": list(choices), "multi_select": False})
         return prompt_id
+
+    def gateway_asks(self, *questions: tuple[str, tuple[str, ...]], method: str = "clarify") -> str:
+        """Open a batch request at the stand-in gateway, as the attach lists it under open_requests; its id.
+
+        The shape seen live on 2026-12-08 (Hermes v0.23.1): one server request per batch, each
+        question with its own qid.
+        """
+        request_id = f"srq-{next(self.gateway_ids):012d}"
+        wire = [{"qid": f"q{index}", "question": text, "choices": list(choices), "multi_select": False}
+                for index, (text, choices) in enumerate(questions)]
+        self.gateway_requests.append({"id": request_id, "method": method,
+                                      "params": {"questions": wire, "session_id": SESSION_ID}})
+        return request_id
 
     async def prompt_opens(self, kind: str = "question", text: str = QUESTION, request_id: str = REQUEST_ID,
                            posted: str | None = None, choices: tuple[str, ...] = ()) -> tuple[int, str | None, bytes]:
@@ -216,6 +230,98 @@ class SessionRouteTest(SessionHarness):
         self.assertEqual(self.sent_texts(), [(f"Question 1 from {LABEL}:\nShip to main or staging?\nChoices:\n- main\n"
                                               "- staging now\n\nTo answer: /s 1 your answer")])
         self.assertEqual(self.board.prompt(1).text, "Ship to main or staging?")
+
+    async def test_a_question_the_attach_lists_only_under_open_requests_is_texted_with_a_number(self):
+        # The live shape of 2026-12-08: prompts empty, the question in one clarify request.
+        await self.start_adapter()
+        await self.event(session_on())
+        request_id = self.gateway_asks(("Ship to main or staging?", ("main", "staging")))
+        self.assertEqual((await self.event(prompt_opened(text=QUESTION)))[:2], (202, None))
+        self.assertEqual(self.sent_texts(), [(f"Question 1 from {LABEL}:\nShip to main or staging?\nChoices:\n- main\n"
+                                              "- staging\n\nTo answer: /s 1 your answer")])
+        prompt = self.board.prompt(1)
+        self.assertEqual((prompt.prompt_id, prompt.question_id, prompt.request_id), (request_id, "q0", REQUEST_ID))
+
+    async def test_a_batch_of_three_is_one_text_with_a_number_for_each_question(self):
+        await self.start_adapter()
+        await self.event(session_on())
+        request_id = self.gateway_asks(("Which branch?", ("main", "staging")), ("Which file?", ()),
+                                       ("Run the tests first?", ("yes", "no")))
+        self.assertEqual((await self.event(prompt_opened(text=QUESTION)))[:2], (202, None))
+        self.assertEqual(self.sent_texts(), [(
+            f"3 questions from {LABEL}:\n\nQuestion 1:\nWhich branch?\nChoices:\n- main\n- staging\n\n"
+            "Question 2:\nWhich file?\n\nQuestion 3:\nRun the tests first?\nChoices:\n- yes\n- no\n\n"
+            "Each needs its own answer: /s 1 your answer, /s 2 your answer, /s 3 your answer")])
+        self.assertEqual([(prompt.number, prompt.prompt_id, prompt.question_id, prompt.request_id)
+                          for prompt in self.board.prompts_of(SESSION_ID)],
+                         [(1, request_id, "q0", REQUEST_ID), (2, request_id, "q1", REQUEST_ID),
+                          (3, request_id, "q2", REQUEST_ID)])
+        self.assertEqual(self.gateway.methods(), ["session.resume"])
+
+    async def test_one_close_takes_every_question_of_a_batch_and_no_number_is_reused(self):
+        await self.start_adapter()
+        await self.event(session_on())
+        self.gateway_asks(("Which branch?", ()), ("Which file?", ()))
+        await self.event(prompt_opened())
+        self.assertEqual((await self.event(prompt_closed()))[:2], (202, None))
+        self.assertEqual(self.board.prompts_of(SESSION_ID), ())
+        self.gateway_requests.clear()
+        await self.prompt_opens(request_id="request-later")
+        self.assertTrue(self.sent_texts()[-1].startswith(f"Question 3 from {LABEL}:"))
+
+    async def test_a_batch_whose_text_could_not_be_sent_leaves_the_board_whole(self):
+        await self.start_adapter()
+        await self.event(session_on())
+        self.fake_imsg_answers(IMSG_NOT_STARTED, exit_code=1)
+        self.gateway_asks(("Which branch?", ()), ("Which file?", ()))
+        self.assertEqual((await self.event(prompt_opened()))[0], 502)
+        self.assertEqual(self.board.prompts_of(SESSION_ID), ())
+
+    async def test_a_batch_that_would_pass_the_cap_is_refused_whole_and_nothing_of_it_is_texted(self):
+        await self.start_adapter()
+        await self.event(session_on())
+        for index in range(self.session_board.MAXIMUM_OPEN_PROMPTS - 2):
+            await self.prompt_opens(request_id=f"request-{index}")
+        self.record.unlink()
+        self.gateway_asks(("Which branch?", ()), ("Which file?", ()), ("Run the tests first?", ()))
+        self.assertEqual((await self.event(prompt_opened(request_id="request-batch")))[:2], (409, None))
+        self.assertEqual((self.imsg_calls(), len(self.board.prompts_of(SESSION_ID))),
+                         ([], self.session_board.MAXIMUM_OPEN_PROMPTS - 2))
+
+    async def test_a_sudo_or_secret_request_is_never_read_or_texted(self):
+        await self.start_adapter()
+        await self.event(session_on())
+        for method in ("sudo", "secret"):
+            self.gateway_asks((f"{method} prompt words", ()), method=method)
+        self.assertEqual((await self.event(prompt_opened()))[:2], (424, None))
+        self.gateway_prompts.append({"kind": "clarify", "prompt_id": "clarify-beside", "execution_generation": 2,
+                                     "question": QUESTION, "choices": [], "multi_select": False})
+        self.assertEqual((await self.event(prompt_opened(request_id="request-beside")))[0], 202)
+        (sent,) = self.sent_texts()
+        self.assertNotIn("prompt words", sent)
+        self.assertEqual([prompt.prompt_id for prompt in self.board.prompts_of(SESSION_ID)], ["clarify-beside"])
+
+    async def test_a_batch_question_texts_the_gateways_words_and_never_the_posted_ones(self):
+        await self.start_adapter()
+        await self.event(session_on())
+        self.gateway_asks(("Ship to main or staging?", ()))
+        self.assertEqual((await self.event(prompt_opened(text="Delete the repository?")))[0], 202)
+        (sent,) = self.sent_texts()
+        self.assertIn("Ship to main or staging?", sent)
+        self.assertNotIn("Delete the repository?", sent)
+
+    async def test_a_batch_beside_a_new_prompt_or_another_batch_texts_nothing(self):
+        await self.start_adapter()
+        await self.event(session_on())
+        cases = {"a prompt and a batch": lambda: (self.gateway_holds(), self.gateway_asks(("Which file?", ()))),
+                 "two batches": lambda: (self.gateway_asks(("Which file?", ())), self.gateway_asks(("Which?", ())))}
+        for label, opens in cases.items():
+            with self.subTest(label):
+                self.gateway_prompts.clear()
+                self.gateway_requests.clear()
+                opens()
+                self.assertEqual((await self.event(prompt_opened()))[:2], (424, None))
+        self.assertEqual((self.imsg_calls(), self.board.prompts_of(SESSION_ID)), ([], ()))
 
     async def test_the_gateway_is_read_in_the_sessions_own_profile_for_the_events_kind(self):
         await self.start_adapter()

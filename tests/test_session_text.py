@@ -57,6 +57,41 @@ class PromptTextTest(unittest.TestCase):
         self.assertIn("\nrm -rf *.log `date`\n\n", text)
 
 
+class BatchTextTest(unittest.TestCase):
+    """One text per prompt_opened: a batch of questions lists each under its own number."""
+
+    def test_a_batch_of_one_reads_as_a_single_question(self):
+        alone = prompt(3, QUESTION, "Which branch?", choices=("main", "staging"))
+        self.assertEqual(session_text.compose_prompts_text((alone,), "dotfiles"),
+                         session_text.compose_prompt_text(alone, "dotfiles"))
+
+    def test_an_approval_reads_as_it_always_has(self):
+        approval = prompt(4, APPROVAL, "make test")
+        self.assertEqual(session_text.compose_prompts_text((approval,), "dotfiles"),
+                         "Approval 4 from dotfiles:\nmake test\n\nTo run it once: /s 4 yes\nTo deny it: /s 4 no")
+
+    def test_a_batch_of_three_lists_each_question_with_its_number_and_choices_and_how_to_answer_each(self):
+        batch = (prompt(5, QUESTION, "Which branch?", choices=("main", "stag\ning")),
+                 prompt(6, QUESTION, " Which file?\n"), prompt(7, QUESTION, "Run the tests first?", choices=("yes",)))
+        self.assertEqual(session_text.compose_prompts_text(batch, "dot\nfiles"), (
+            "3 questions from dot files:\n"
+            "\n"
+            "Question 5:\nWhich branch?\nChoices:\n- main\n- stag ing\n"
+            "\n"
+            "Question 6:\nWhich file?\n"
+            "\n"
+            "Question 7:\nRun the tests first?\nChoices:\n- yes\n"
+            "\n"
+            "Each needs its own answer: /s 5 your answer, /s 6 your answer, /s 7 your answer"))
+
+    def test_a_batch_text_carries_no_markdown_of_its_own(self):
+        batch = (prompt(5, QUESTION, "Which branch?", choices=("main",)), prompt(6, QUESTION, "Which file?"))
+        text = session_text.compose_prompts_text(batch, "dotfiles")
+        for mark in ("*", "_", "`", "#", "[", "<"):
+            with self.subTest(mark=mark):
+                self.assertNotIn(mark, text)
+
+
 class ListTextTest(unittest.TestCase):
     def test_one_line_per_session_with_its_number_label_and_what_it_waits_on(self):
         listed = [(session(1, "dotfiles"), (prompt(3, QUESTION, "Which?"), prompt(5, APPROVAL, "make test"))),

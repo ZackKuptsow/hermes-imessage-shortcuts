@@ -6,14 +6,17 @@ it, so no text can put a session or a prompt here. It lives in memory: a restart
 and the sessions are switched on again at the Mac.
 
 It is bounded: at most MAXIMUM_SESSIONS switched-on sessions and MAXIMUM_OPEN_PROMPTS open
-prompts, past which a new one is refused rather than an old one dropped. A session switched
-off takes its prompts with it. Session numbers and prompt numbers are separate, and neither is
-reused while the process lives (BOARD is one per process), so a reply meant for a prompt that
-has since closed cannot land on a later one (the design note's "Calls this draft made").
+prompts, past which a new one is refused rather than an old one dropped; a batch of questions
+that would pass the cap is refused whole. A session switched off takes its prompts with it.
+Session numbers and prompt numbers are separate, and neither is reused while the process lives
+(BOARD is one per process), so a reply meant for a prompt that has since closed cannot land on
+a later one (the design note's "Calls this draft made").
 
 Each open prompt holds the gateway's own id for it and the gateway's own words, as the
 listener read them from the session when the prompt opened; a reply answers that id and no
-other. The poster's text is never kept here.
+other. One event may open several prompts: each question of a batch request gets a number of
+its own, bound to the request's id and the question's own id, and the event's one close takes
+them all. The poster's text is never kept here.
 
 The listener touches it from the gateway's event loop alone, so it holds no lock.
 """
@@ -22,10 +25,21 @@ from __future__ import annotations
 
 import enum
 import itertools
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from typing import Protocol
 
 MAXIMUM_OPEN_PROMPTS = 16
 MAXIMUM_SESSIONS = 8
+
+
+class GatewayCopy(Protocol):
+    """One prompt as the listener read it from the session (`gateway_session_client.GatewayPrompt`)."""
+
+    prompt_id: str
+    text: str
+    choices: tuple[str, ...]
+    question_id: str
 
 
 class PromptKind(enum.Enum):
@@ -67,7 +81,9 @@ class OpenPrompt:
 
     *prompt_id* is the gateway's id for it, *text* the gateway's own words (an approval's
     command, a question's question) and *choices* a question's offered choices, all as the
-    session's attach showed them; *request_id* is the poster's id, by which it closes.
+    session's attach showed them; for a question of a batch request, *prompt_id* is the
+    request's id and *question_id* the question's own id in it. *request_id* is the poster's
+    id, by which it closes.
     """
 
     number: int
@@ -77,6 +93,7 @@ class OpenPrompt:
     text: str
     prompt_id: str
     choices: tuple[str, ...] = ()
+    question_id: str = ""
 
 
 class SessionBoard:
@@ -136,18 +153,35 @@ class SessionBoard:
         """Open the gateway's prompt *prompt_id* for a switched-on session under the next prompt number.
 
         Raises:
+            as `open_prompts`.
+        """
+        copy = _Copy(prompt_id=prompt_id, text=text, choices=choices)
+        return self.open_prompts(session_id, request_id, kind, (copy,))[0]
+
+    def open_prompts(self, session_id: str, request_id: str, kind: PromptKind,
+                     copies: Sequence[GatewayCopy]) -> tuple[OpenPrompt, ...]:
+        """Open each of *copies*, read from the session for one event, under the next prompt numbers in order.
+
+        All or none: past the cap, or with any of them numbered already, none is opened.
+
+        Raises:
             SessionNotOnError: the session is not on the board.
             DuplicatePromptError: the session already has a prompt open under *request_id*, or
-                has the gateway's *prompt_id* numbered already.
-            BoardFullError: MAXIMUM_OPEN_PROMPTS are already open.
+                has one of the gateway's ids numbered already.
+            BoardFullError: opening them all would pass MAXIMUM_OPEN_PROMPTS.
         """
         self.check_can_open(session_id, request_id)
-        if prompt_id in self.numbered_prompt_ids(session_id):
+        numbered = self.numbered_prompt_ids(session_id)
+        if any(copy.prompt_id in numbered for copy in copies):
             raise DuplicatePromptError("that prompt is already open")
-        prompt = OpenPrompt(number=next(self._prompt_numbers), session_id=session_id, request_id=request_id,
-                            kind=kind, text=text, prompt_id=prompt_id, choices=choices)
-        self._prompts[prompt.number] = prompt
-        return prompt
+        if len(self._prompts) + len(copies) > MAXIMUM_OPEN_PROMPTS:
+            raise BoardFullError(f"the board would hold more than {MAXIMUM_OPEN_PROMPTS} open prompts")
+        opened = tuple(OpenPrompt(number=next(self._prompt_numbers), session_id=session_id, request_id=request_id,
+                                  kind=kind, text=copy.text, prompt_id=copy.prompt_id, choices=copy.choices,
+                                  question_id=copy.question_id) for copy in copies)
+        for prompt in opened:
+            self._prompts[prompt.number] = prompt
+        return opened
 
     def close_prompt(self, session_id: str, request_id: str) -> None:
         """Take a session's prompt off the board; one that is not open changes nothing.
@@ -191,6 +225,16 @@ class SessionBoard:
     def _require_on(self, session_id: str) -> None:
         if session_id not in self._sessions:
             raise SessionNotOnError("that session is not switched on")
+
+
+@dataclass(frozen=True)
+class _Copy:
+    """A prompt read alone, for `open_prompt`."""
+
+    prompt_id: str
+    text: str
+    choices: tuple[str, ...] = ()
+    question_id: str = ""
 
 
 # One per process, so no number is reused while it lives: the listener reads it through the module.

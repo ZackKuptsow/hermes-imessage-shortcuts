@@ -5,27 +5,42 @@ protocol: reading the prompt a switched-on session has just opened, so the liste
 gateway's own words for it and records its id (`read_new_prompt`), and a session command
 (`session_grammar`) that acts on a session (`act`). Each finds the gateway that serves the
 session's own profile, attaches to the session as a second client with `session.resume`, and
-reads its open prompts from the attach; an action then sends exactly one of
-`clarify.respond`, `approval.respond` or `session.interrupt`. Hermes's own client does the
-handshake (`hermes_cli.gateway_client.connect_gateway`: a single-use ticket from the gateway's
-control socket, then its WebSocket), as the CLI and the TUI use it.
+reads what the session waits on from the attach; an action then sends exactly one of
+`clarify.respond`, `clarify.lock`, `approval.respond` or `session.interrupt`. Hermes's own
+client does the handshake (`hermes_cli.gateway_client.connect_gateway`: a single-use ticket
+from the gateway's control socket, then its WebSocket), as the CLI and the TUI use it.
+
+The attach offers a session's question in one of two places. A question the gateway parks as
+a pending control is one of its `prompts` (kind `clarify`), answered with `clarify.respond`.
+A question asked of a viewer that takes the clarify tool's questions as one batch (the TUI,
+Desktop and the classic CLI declare `clarify_batch` on the turns they submit) is one server
+request under `open_requests` (method `clarify`, `gateway/session_clarify_batch.py`), each of
+its questions answered on its own with `clarify.lock` (`gateway/session_clarify_lock.py`);
+the lock that leaves no question unanswered settles the request. No other server request
+(`sudo`, `secret`, a Desktop window request) is ever read, and no response frame is ever sent
+to one.
 
 The narrowing is this module's to enforce, because nothing in Hermes narrows a client: the
 ticket that lets it answer a prompt would also let it send a session a new instruction or
 start one (the design note, "What Hermes offers"). So:
 
-- `send` holds a closed list of four methods (ALLOWED_METHODS) and refuses any other before
+- `send` holds a closed list of five methods (ALLOWED_METHODS) and refuses any other before
   it reaches the socket;
 - an approval is answered `once` or `deny` (APPROVAL_CHOICES), never for the session or
   always;
 - an answer goes only to the prompt whose id the board recorded when its text went out, and
-  only while the attach still shows it open with the recorded kind; nothing is sent otherwise;
+  only while the attach still shows it open with the recorded kind (a batch question: its
+  request still listed with its question id); nothing is sent otherwise;
 - the ticket names the session's own profile and reaches no other: this module never
   asks for a wider one.
 
-The words read are the attach's own, which Hermes redacts when it records the prompt
-(`gateway/session_pending_controls.py`, `register` and `register_clarify`, through
-`gateway.run._redact_approval_command`). Nothing here logs; a result's reason is an
+The words read are the attach's own. Hermes force-redacts a pending control's as it records
+it (`gateway/session_pending_controls.py`, `register` and `register_clarify`, through
+`gateway.run._redact_approval_command`), but a batch request carries the clarify tool's
+display copy, redacted only while the profile's `security.redact_secrets` is on
+(`tools/clarify_tool.py`, `prose`), so each of its questions and choices is passed through
+the same forced redaction here (`hermes_display_redaction`) before it can be texted, and a
+read whose redaction fails texts nothing. Nothing here logs; a result's reason is an
 exception's type, with Hermes's bounded refusal code when it gave one, or one of this module's
 fixed words, and never a question, an answer, a command or an id.
 """
@@ -45,7 +60,9 @@ METHOD_ANSWER_APPROVAL = "approval.respond"
 METHOD_ANSWER_QUESTION = "clarify.respond"
 METHOD_ATTACH = "session.resume"
 METHOD_INTERRUPT = "session.interrupt"
-ALLOWED_METHODS = frozenset({METHOD_ANSWER_APPROVAL, METHOD_ANSWER_QUESTION, METHOD_ATTACH, METHOD_INTERRUPT})
+METHOD_LOCK_ANSWER = "clarify.lock"
+ALLOWED_METHODS = frozenset({METHOD_ANSWER_APPROVAL, METHOD_ANSWER_QUESTION, METHOD_ATTACH, METHOD_INTERRUPT,
+                             METHOD_LOCK_ANSWER})
 CHOICE_DENY = "deny"
 CHOICE_ONCE = "once"
 APPROVAL_CHOICES = frozenset({CHOICE_DENY, CHOICE_ONCE})
@@ -54,6 +71,9 @@ APPROVAL_CHOICES = frozenset({CHOICE_DENY, CHOICE_ONCE})
 HERMES_APPROVAL_KIND = "approval"
 HERMES_QUESTION_KIND = "clarify"
 WORDS_FIELD = {HERMES_APPROVAL_KIND: "command", HERMES_QUESTION_KIND: "question"}
+# The one server request read: a batch of questions (gateway/session_clarify_batch.py).
+HERMES_BATCH_METHOD = "clarify"
+LOCKED_STATUS = "ok"  # clarify.lock's answer when it took the answer (ClarifyLockStatus)
 RESOLVED_STATUS = "resolved"
 # The whole action, attach and answer, past which it is given up as failed.
 ACTION_TIMEOUT_SECONDS = 60
@@ -68,6 +88,7 @@ BOUNDED_REASON = re.compile(r"[A-Za-z0-9_]{1,80}")
 NO_OPEN_PROMPT = "no_open_prompt"
 MORE_THAN_ONE_PROMPT = "more_than_one_prompt"
 UNUSABLE_PROMPT = "unusable_prompt"
+NOT_REDACTED = "not_redacted"
 
 
 class MethodRefusedError(Exception):
@@ -115,28 +136,56 @@ class AnswerApproval:
 
 
 @dataclass(frozen=True)
+class LockAnswer:
+    """Answer question *question_id* of the session's open batch request *request_id* with *words*."""
+
+    request_id: str
+    question_id: str
+    words: str
+
+
+@dataclass(frozen=True)
 class StopTurn:
     """Interrupt the session's current turn."""
 
 
-SessionAction = AnswerQuestion | AnswerApproval | StopTurn
+SessionAction = AnswerQuestion | AnswerApproval | LockAnswer | StopTurn
 
 
 @dataclass(frozen=True)
 class GatewayPrompt:
-    """One open prompt as the gateway holds it: its id, and its own words and offered choices."""
+    """One open prompt as the gateway holds it: its id, and its own words and offered choices.
+
+    For a question of a batch request, *prompt_id* is the request's id and *question_id* the
+    question's own id in it; for a pending prompt, *question_id* is empty.
+    """
 
     prompt_id: str
     text: str  # an approval's command, or a question's question
     choices: tuple[str, ...] = ()  # a question's offered choices, as the attach lists them
+    question_id: str = ""
 
 
 @dataclass(frozen=True)
 class PromptRead:
-    """What a read found: the one new prompt, or None and a bounded word on why."""
+    """What a read found: the new prompt, or a batch's questions in order; none, and a bounded word on why."""
 
-    prompt: GatewayPrompt | None
+    prompts: tuple[GatewayPrompt, ...] = ()
     reason: str = ""
+
+
+def hermes_display_redaction(text: str) -> str:
+    """Hermes's redaction for a prompt shown to a person, forced on whatever the profile's setting.
+
+    The function and the force the human-input hooks apply to every prompt they hand a plugin
+    (`tools/human_input_hooks.py`, `_redacted`; `approval/human_input_hooks.py` at v0.23.6).
+
+    Raises:
+        ImportError: outside Hermes's interpreter. The read then texts nothing.
+    """
+    from agent.redact import redact_approval_display
+
+    return redact_approval_display(text, force=True)
 
 
 def find_hermes_endpoint(profile: str, *, profile_home: Callable[[str], Path] | None = None) -> Any:
@@ -211,15 +260,75 @@ def has_usable_ids(prompt: dict) -> bool:
     return isinstance(prompt_id, str) and bool(prompt_id) and type(generation) is int
 
 
+def offered_choices(question: dict) -> tuple[str, ...]:
+    """A question's offered choices that are words, as the attach lists them."""
+    offered = question.get("choices")
+    if not isinstance(offered, list):
+        return ()
+    return tuple(choice for choice in offered if isinstance(choice, str) and choice.strip())
+
+
+def has_words(value: Any) -> bool:
+    """Whether *value* is a string with something in it to text."""
+    return isinstance(value, str) and bool(value.strip())
+
+
 def gateway_prompt(prompt: dict, kind: str) -> GatewayPrompt | None:
     """*prompt*'s id and words, or None when it lacks usable ids or words to text."""
     words = prompt.get(WORDS_FIELD[kind])
-    if not has_usable_ids(prompt) or not isinstance(words, str) or not words.strip():
+    if not has_usable_ids(prompt) or not has_words(words):
         return None
-    offered = prompt.get("choices") if kind == HERMES_QUESTION_KIND else None
-    choices = tuple(choice for choice in offered if isinstance(choice, str) and choice.strip()) \
-        if isinstance(offered, list) else ()
+    choices = offered_choices(prompt) if kind == HERMES_QUESTION_KIND else ()
     return GatewayPrompt(prompt_id=prompt["prompt_id"], text=words, choices=choices)
+
+
+def batch_requests(snapshot: Any) -> list[dict]:
+    """The attach's open server requests that are batches of questions; every other request is left unread."""
+    requests = snapshot.get("open_requests") if isinstance(snapshot, dict) else None
+    if not isinstance(requests, list):
+        return []
+    return [request for request in requests
+            if isinstance(request, dict) and request.get("method") == HERMES_BATCH_METHOD]
+
+
+def batch_questions(request: dict) -> tuple[dict, ...] | None:
+    """The batch request's questions, or None unless its id and every question's own id and words are usable.
+
+    A question id must be unique in its request, since a lock names it alone.
+    """
+    request_id, params = request.get("id"), request.get("params")
+    questions = params.get("questions") if isinstance(params, dict) else None
+    if not has_words(request_id) or not isinstance(questions, list) or not questions:
+        return None
+    if not all(isinstance(question, dict) and has_words(question.get("qid")) and has_words(question.get("question"))
+               for question in questions):
+        return None
+    if len({question["qid"] for question in questions}) != len(questions):
+        return None
+    return tuple(questions)
+
+
+def batch_prompts(request: dict, redact: Callable[[str], str]) -> tuple[GatewayPrompt, ...] | None:
+    """Each question of a batch request, its words and choices passed through *redact*; None when one is unusable."""
+    questions = batch_questions(request)
+    if questions is None:
+        return None
+    prompts = []
+    for question in questions:
+        words = redact(question["question"])
+        choices = tuple(shown for shown in (redact(choice) for choice in offered_choices(question)) if has_words(shown))
+        if not has_words(words):
+            return None
+        prompts.append(GatewayPrompt(prompt_id=request["id"], text=words, choices=choices,
+                                     question_id=question["qid"]))
+    return tuple(prompts)
+
+
+def is_recorded_batch_question(snapshot: Any, request_id: str, question_id: str) -> bool:
+    """Whether the attach lists exactly one batch request *request_id*, usable, with question *question_id*."""
+    matching = [request for request in batch_requests(snapshot) if request.get("id") == request_id]
+    questions = batch_questions(matching[0]) if len(matching) == 1 else None
+    return questions is not None and any(question["qid"] == question_id for question in questions)
 
 
 def the_recorded_prompt(snapshot: Any, kind: str, prompt_id: str) -> dict | None:
@@ -235,40 +344,55 @@ class GatewaySessionClient:
 
     def __init__(self, *, find_endpoint: Callable[[str], Any] = find_hermes_endpoint,
                  connect: Callable[[Any], AbstractAsyncContextManager[Any]] = connect_hermes_gateway,
-                 prompt_wait_delays: tuple[float, ...] = PROMPT_WAIT_DELAYS):
+                 prompt_wait_delays: tuple[float, ...] = PROMPT_WAIT_DELAYS,
+                 redact: Callable[[str], str] = hermes_display_redaction):
         self._connect = connect
         self._find_endpoint = find_endpoint
         self._prompt_wait_delays = prompt_wait_delays
+        self._redact = redact
 
     def read_new_prompt(self, target: SessionTarget, kind: str, numbered: frozenset[str]) -> PromptRead:
-        """The one open prompt of *kind* in *target* whose id is not in *numbered*. Blocking: call it off the loop.
+        """What *target* has newly opened of *kind*, not under an id in *numbered*. Blocking: call it off the loop.
 
-        Attaches once and reads the open prompts, again after each of the wait's pauses while
-        none of the kind is new. Two or more new ones, or one without usable ids or words, end
-        the read with no prompt: the event cannot be told which is its own.
+        Attaches once and reads the open prompts, and for a question the open batch requests
+        too, again after each of the wait's pauses while nothing of the kind is new. One new
+        prompt gives that prompt; one new batch request gives each of its questions. Two or
+        more new ones together (prompts, requests, or one of each), or one without usable ids
+        or words, end the read with none: the event cannot be told which is its own.
         """
         try:
             endpoint = self._find_endpoint(target.profile)
         except (OSError, TimeoutError, ValueError) as error:
-            return PromptRead(None, failure_reason(error))
+            return PromptRead((), failure_reason(error))
         try:
             return asyncio.run(self._read_new_prompt(endpoint, target.session_id, kind, numbered))
         except (OSError, TimeoutError, ValueError) as error:
-            return PromptRead(None, failure_reason(error))
+            return PromptRead((), failure_reason(error))
 
     async def _read_new_prompt(self, endpoint: Any, session_id: str, kind: str, numbered: frozenset[str]) -> PromptRead:
         async with asyncio.timeout(ACTION_TIMEOUT_SECONDS), self._connect(endpoint) as client:
             for pause in (*self._prompt_wait_delays, None):
                 snapshot = await send(client, METHOD_ATTACH, session_id=session_id, omit_messages=True)
                 new = [prompt for prompt in prompts_of_kind(snapshot, kind) if prompt.get("prompt_id") not in numbered]
-                if len(new) > 1:
-                    return PromptRead(None, MORE_THAN_ONE_PROMPT)
+                asked = [request for request in batch_requests(snapshot) if request.get("id") not in numbered] \
+                    if kind == HERMES_QUESTION_KIND else []
+                if len(new) + len(asked) > 1:
+                    return PromptRead((), MORE_THAN_ONE_PROMPT)
                 if new:
                     prompt = gateway_prompt(new[0], kind)
-                    return PromptRead(prompt) if prompt is not None else PromptRead(None, UNUSABLE_PROMPT)
+                    return PromptRead((prompt,)) if prompt is not None else PromptRead((), UNUSABLE_PROMPT)
+                if asked:
+                    return self._read_batch(asked[0])
                 if pause is not None:
                     await asyncio.sleep(pause)
-        return PromptRead(None, NO_OPEN_PROMPT)
+        return PromptRead((), NO_OPEN_PROMPT)
+
+    def _read_batch(self, request: dict) -> PromptRead:
+        try:
+            prompts = batch_prompts(request, self._redact)
+        except Exception:  # noqa: BLE001 -- any failure to redact texts nothing: a raw secret never goes out
+            return PromptRead((), NOT_REDACTED)
+        return PromptRead(prompts) if prompts is not None else PromptRead((), UNUSABLE_PROMPT)
 
     def act(self, target: SessionTarget, action: SessionAction) -> ActionResult:
         """Carry out *action* on *target*. Blocking: call it off the event loop (`asyncio.to_thread`)."""
@@ -287,6 +411,8 @@ class GatewaySessionClient:
             snapshot = await send(client, METHOD_ATTACH, session_id=session_id, omit_messages=True)
             if isinstance(action, StopTurn):
                 return await self._interrupt(client, session_id, snapshot)
+            if isinstance(action, LockAnswer):
+                return await self._lock(client, snapshot, action)
             kind = HERMES_QUESTION_KIND if isinstance(action, AnswerQuestion) else HERMES_APPROVAL_KIND
             prompt = the_recorded_prompt(snapshot, kind, action.prompt_id)
             if prompt is None:
@@ -300,6 +426,20 @@ class GatewaySessionClient:
                 answered = await send(client, METHOD_ANSWER_APPROVAL, **ids, choice=choice)
         resolved = isinstance(answered, dict) and answered.get("status") == RESOLVED_STATUS
         return ActionResult(Outcome.DONE if resolved else Outcome.NOT_OPEN)
+
+    @staticmethod
+    async def _lock(client: Any, snapshot: Any, action: LockAnswer) -> ActionResult:
+        """Lock one batch question's answer, while the attach still lists its request with that question.
+
+        Hermes keeps a lock editable until the last question of the request is locked, so a
+        second answer to the same question while the request is open replaces the first.
+        """
+        if not is_recorded_batch_question(snapshot, action.request_id, action.question_id):
+            return ActionResult(Outcome.NOT_OPEN)
+        locked = await send(client, METHOD_LOCK_ANSWER, request_id=action.request_id,
+                            question_id=action.question_id, answer=action.words)
+        taken = isinstance(locked, dict) and locked.get("status") == LOCKED_STATUS
+        return ActionResult(Outcome.DONE if taken else Outcome.NOT_OPEN)
 
     @staticmethod
     async def _interrupt(client: Any, session_id: str, snapshot: Any) -> ActionResult:

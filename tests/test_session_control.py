@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import unittest
+from types import SimpleNamespace
 
 from support import plugin_module
 
@@ -73,6 +74,37 @@ class SessionControlTest(unittest.TestCase):
     def test_yes_and_no_are_words_to_a_question(self):
         self.answer("/s 1 yes")
         self.assertEqual(self.act.calls[0][1], client_module.AnswerQuestion(prompt_id="clarify-a", words="yes"))
+
+    # --- a batch question is locked, by its request id and its own qid -----------------------
+
+    def open_batch(self) -> tuple:
+        questions = [SimpleNamespace(prompt_id="srq-0123456789ab", text=text, choices=(), question_id=qid)
+                     for qid, text in (("q0", "Which branch?"), ("q1", "Which file?"), ("q2", "Tests first?"))]
+        return self.board.open_prompts("local-one", "request-c", QUESTION, questions)
+
+    def test_each_question_of_a_batch_is_locked_by_its_own_qid(self):
+        batch = self.open_batch()
+        self.assertEqual([prompt.number for prompt in batch], [3, 4, 5])
+        for number, qid, words in ((4, "q1", "README.md"), (3, "q0", "main"), (5, "q2", "yes")):
+            with self.subTest(number=number):
+                self.act.calls.clear()
+                reply = self.answer(f"/s {number} {words}")
+                self.assertEqual((reply.text, reply.outcome), (session_text.ANSWERED_TEXT, "answered"))
+                self.assertEqual(self.act.calls, [(
+                    client_module.SessionTarget(profile="default", session_id="local-one"),
+                    client_module.LockAnswer(request_id="srq-0123456789ab", question_id=qid, words=words))])
+
+    def test_a_second_answer_to_a_batch_question_locks_it_again(self):
+        self.open_batch()
+        self.answer("/s 3 main")
+        self.answer("/s 3 staging")
+        self.assertEqual([action.words for _, action in self.act.calls], ["main", "staging"])
+
+    def test_an_expired_or_withdrawn_batch_question_gets_the_not_open_line(self):
+        self.open_batch()
+        self.act.result = NOT_OPEN
+        reply = self.answer("/s 4 README.md")
+        self.assertEqual((reply.text, reply.outcome), (session_text.PROMPT_NOT_OPEN_TEXT, "not_open"))
 
     def test_yes_approves_once_and_no_denies(self):
         cases = {"/s 2 yes": (True, session_text.APPROVED_TEXT, "approved"),

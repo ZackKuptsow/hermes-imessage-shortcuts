@@ -7,6 +7,7 @@ command only reads the board.
 from __future__ import annotations
 
 import unittest
+from types import SimpleNamespace
 
 from support import plugin_module
 
@@ -167,6 +168,55 @@ class BoardTest(unittest.TestCase):
 
     def test_the_kinds_are_the_two_the_event_route_takes(self):
         self.assertEqual({kind.value for kind in session_board.PromptKind}, {"approval", "question"})
+
+    # --- a batch: several questions opened by one event --------------------------------------
+
+    def batch(self, count: int, request_id: str = "srq-0123456789ab") -> list[SimpleNamespace]:
+        return [SimpleNamespace(prompt_id=request_id, text=f"Question {index}?", choices=("a", "b") if index else (),
+                                question_id=f"q{index}") for index in range(count)]
+
+    def test_a_batch_opens_one_number_per_question_bound_to_its_request_and_qid(self):
+        self.switch_on("local-one")
+        opened = self.board.open_prompts("local-one", "request-a", QUESTION, self.batch(3))
+        self.assertEqual([(prompt.number, prompt.prompt_id, prompt.question_id, prompt.text, prompt.choices)
+                          for prompt in opened], [
+            (1, "srq-0123456789ab", "q0", "Question 0?", ()),
+            (2, "srq-0123456789ab", "q1", "Question 1?", ("a", "b")),
+            (3, "srq-0123456789ab", "q2", "Question 2?", ("a", "b"))])
+        self.assertEqual({prompt.request_id for prompt in opened}, {"request-a"})
+        self.assertEqual(self.board.prompts_of("local-one"), opened)
+        self.assertEqual(self.board.numbered_prompt_ids("local-one"), frozenset({"srq-0123456789ab"}))
+
+    def test_one_close_takes_every_question_of_the_batch_and_no_number_is_reused(self):
+        self.switch_on("local-one")
+        kept = self.board.open_prompt("local-one", "request-k", QUESTION, "Kept?", prompt_id="clarify-k")
+        self.board.open_prompts("local-one", "request-a", QUESTION, self.batch(3))
+        self.board.close_prompt("local-one", "request-a")
+        self.assertEqual(self.board.prompts_of("local-one"), (kept,))
+        self.assertEqual(self.board.open_prompts("local-one", "request-b", QUESTION, self.batch(1, "srq-b"))[0].number, 5)
+
+    def test_a_session_switched_off_takes_every_question_of_its_batch(self):
+        self.switch_on("local-one")
+        self.board.open_prompts("local-one", "request-a", QUESTION, self.batch(3))
+        self.board.switch_off("local-one")
+        self.assertEqual([self.board.prompt(number) for number in (1, 2, 3)], [None, None, None])
+
+    def test_a_batch_past_the_cap_is_refused_whole(self):
+        self.switch_on("local-one")
+        for index in range(session_board.MAXIMUM_OPEN_PROMPTS - 2):
+            self.board.open_prompt("local-one", f"request-{index}", QUESTION, "Which?", prompt_id=f"clarify-{index}")
+        with self.assertRaises(session_board.BoardFullError):
+            self.board.open_prompts("local-one", "request-a", QUESTION, self.batch(3))
+        self.assertEqual(len(self.board.prompts_of("local-one")), session_board.MAXIMUM_OPEN_PROMPTS - 2)
+        self.assertEqual(len(self.board.open_prompts("local-one", "request-b", QUESTION, self.batch(2))), 2)
+        self.assertEqual(self.board.prompts_of("local-one")[-1].number, session_board.MAXIMUM_OPEN_PROMPTS)
+
+    def test_a_batch_already_numbered_is_refused_under_another_request_id(self):
+        self.switch_on("local-one")
+        self.board.open_prompts("local-one", "request-a", QUESTION, self.batch(2))
+        with self.assertRaises(session_board.DuplicatePromptError):
+            self.board.open_prompts("local-one", "request-b", QUESTION, self.batch(2))
+        self.assertEqual(len(self.board.prompts_of("local-one")), 2)
 
 
 if __name__ == "__main__":
