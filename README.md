@@ -188,6 +188,16 @@ A question is texted after two minutes unanswered. To change that, save a number
 `hermes config set plugins.entries.imessage-questions.settings.delay_seconds 300`. The
 settings `host` and `port` follow the listener's if you moved it off `127.0.0.1:8645`.
 
+### Answering a session by text (off by default)
+
+With `IMESSAGE_SHORTCUTS_SESSION_CONTROL=on` beside the question secret in the texting
+profile, a session switched on at the Mac has its question or approval request texted with a
+number, and a reply such as `/s 3 use main`, `/s 4 yes` or `/s stop 2` answers it, approves
+it once, denies it or stops the session, without either model seeing the text. While it is
+off, everything above holds: a reply by text never reaches a session. It has not yet run
+against a real gateway. [docs/session-commands.md](docs/session-commands.md) has the commands,
+what a text cannot do, and what is not proven.
+
 ### What is not here
 
 The secrets, your handle, and the model choice live in the profiles (`P/.env`, `P/config.yaml`,

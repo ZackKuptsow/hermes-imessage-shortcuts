@@ -1,0 +1,155 @@
+"""A session command's flow: from the text to the one gateway action, and the line texted back.
+
+The gateway client is stood in for; the board is real, filled as the event route fills it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import unittest
+
+from support import plugin_module
+
+client_module = plugin_module("gateway_session_client")
+session_board = plugin_module("session_board")
+session_control = plugin_module("session_control")
+session_text = plugin_module("session_text")
+
+APPROVAL = session_board.PromptKind.APPROVAL
+QUESTION = session_board.PromptKind.QUESTION
+DONE = client_module.ActionResult(client_module.Outcome.DONE)
+NOT_OPEN = client_module.ActionResult(client_module.Outcome.NOT_OPEN)
+FAILED = client_module.ActionResult(client_module.Outcome.FAILED, "OSError")
+
+
+class RecordingAct:
+    """Stands in for the gateway client: records each (target, action), answers with *result*."""
+
+    def __init__(self, result=DONE):
+        self.calls: list[tuple[object, object]] = []
+        self.result = result
+
+    def __call__(self, target, action):
+        self.calls.append((target, action))
+        return self.result
+
+
+class SessionControlTest(unittest.TestCase):
+    def setUp(self):
+        self.board = session_board.SessionBoard()
+        self.board.switch_on("local-one", "default", "dotfiles")
+        self.board.switch_on("local-two", "coder", "notes")
+        self.question = self.board.open_prompt("local-one", "request-a", QUESTION, "Which branch?")
+        self.approval = self.board.open_prompt("local-two", "request-b", APPROVAL, "make test")
+        self.act = RecordingAct()
+
+    def answer(self, text: str):
+        return asyncio.run(session_control.answer_session_text(text, self.board, self.act))
+
+    # --- reading the board ---------------------------------------------------------------
+
+    def test_slash_s_lists_the_board_and_reaches_no_gateway(self):
+        reply = self.answer("/s")
+        self.assertEqual(reply.text, "Session 1, dotfiles: question 1\nSession 2, notes: approval 2")
+        self.assertEqual(reply.outcome, "listed")
+        self.assertEqual(self.act.calls, [])
+
+    def test_anything_else_beginning_slash_s_gets_help_and_reaches_no_gateway(self):
+        for text in ("/s hello", "/s 1", "/s stop", "/s on local-three"):
+            with self.subTest(text=text):
+                self.assertEqual(self.answer(text).text, session_text.HELP_TEXT)
+        self.assertEqual(self.act.calls, [])
+
+    # --- answering ------------------------------------------------------------------------
+
+    def test_words_answer_a_question_in_its_sessions_own_profile(self):
+        reply = self.answer("/s 1 Use the main branch.")
+        self.assertEqual((reply.text, reply.outcome), (session_text.ANSWERED_TEXT, "answered"))
+        self.assertEqual(self.act.calls, [(client_module.SessionTarget(profile="default", session_id="local-one"),
+                                           client_module.AnswerQuestion(words="Use the main branch."))])
+
+    def test_yes_and_no_are_words_to_a_question(self):
+        self.answer("/s 1 yes")
+        self.assertEqual(self.act.calls[0][1], client_module.AnswerQuestion(words="yes"))
+
+    def test_yes_approves_once_and_no_denies(self):
+        cases = {"/s 2 yes": (True, session_text.APPROVED_TEXT, "approved"),
+                 "/s 2 No.": (False, session_text.DENIED_TEXT, "denied")}
+        for text, (approve, expected, outcome) in cases.items():
+            with self.subTest(text=text):
+                self.act.calls.clear()
+                reply = self.answer(text)
+                self.assertEqual((reply.text, reply.outcome), (expected, outcome))
+                self.assertEqual(self.act.calls, [(client_module.SessionTarget(profile="coder", session_id="local-two"),
+                                                   client_module.AnswerApproval(approve=approve))])
+
+    def test_words_that_are_not_yes_or_no_do_not_fit_an_approval_and_nothing_is_sent(self):
+        for text in ("/s 2 yes please", "/s 2 no, run ls -la instead", "/s 2 always"):
+            with self.subTest(text=text):
+                reply = self.answer(text)
+                self.assertEqual((reply.text, reply.outcome), (session_text.REPLY_DOES_NOT_FIT_TEXT, "does_not_fit"))
+        self.assertEqual(self.act.calls, [])
+
+    def test_a_number_that_is_not_open_sends_nothing(self):
+        self.board.close_prompt("local-one", "request-a")
+        for text in ("/s 1 Use main", "/s 3 yes", "/s 0 yes", "/s 999999 no"):
+            with self.subTest(text=text):
+                reply = self.answer(text)
+                self.assertEqual((reply.text, reply.outcome), (session_text.PROMPT_NOT_OPEN_TEXT, "not_open"))
+        self.assertEqual(self.act.calls, [])
+
+    def test_a_prompt_the_attach_does_not_show_reads_as_not_open(self):
+        self.act.result = NOT_OPEN
+        self.assertEqual(self.answer("/s 1 Use main").text, session_text.PROMPT_NOT_OPEN_TEXT)
+
+    def test_a_gateway_that_cannot_be_reached_or_refuses_gets_the_fixed_line(self):
+        self.act.result = FAILED
+        for text in ("/s 1 Use main", "/s 2 yes", "/s stop 1"):
+            with self.subTest(text=text):
+                reply = self.answer(text)
+                self.assertEqual((reply.text, reply.outcome), (session_text.GATEWAY_FAILED_TEXT, "failed: OSError"))
+
+    # --- stopping -------------------------------------------------------------------------
+
+    def test_stop_interrupts_that_session_of_the_list(self):
+        reply = self.answer("/s stop 2")
+        self.assertEqual((reply.text, reply.outcome), (session_text.STOPPED_TEXT, "stopped"))
+        self.assertEqual(self.act.calls, [(client_module.SessionTarget(profile="coder", session_id="local-two"),
+                                           client_module.StopTurn())])
+
+    def test_a_session_number_not_on_the_list_stops_nothing(self):
+        self.board.switch_off("local-one")
+        for text in ("/s stop 1", "/s stop 3", "/s stop 0"):
+            with self.subTest(text=text):
+                reply = self.answer(text)
+                self.assertEqual((reply.text, reply.outcome), (session_text.SESSION_NOT_LISTED_TEXT, "not_listed"))
+        self.assertEqual(self.act.calls, [])
+
+    # --- what a text cannot do ------------------------------------------------------------
+
+    def test_no_text_changes_the_board(self):
+        before = (self.board.sessions(), self.board.prompts_of("local-one"), self.board.prompts_of("local-two"))
+        for text in ("/s", "/s 1 Use main", "/s 2 yes", "/s 2 no", "/s stop 1", "/s on local-three default x",
+                     "/s open 9 question hi", "/s hello"):
+            self.answer(text)
+        self.assertEqual((self.board.sessions(), self.board.prompts_of("local-one"),
+                          self.board.prompts_of("local-two")), before)
+        self.assertIsNone(self.board.session_for("local-three"))
+
+    def test_the_gateway_action_runs_off_the_event_loop(self):
+        loop_threads = []
+
+        def act(target, action):
+            try:
+                asyncio.get_running_loop()
+                loop_threads.append("on the loop")
+            except RuntimeError:
+                loop_threads.append("off the loop")
+            return DONE
+
+        asyncio.run(session_control.answer_session_text("/s 1 Use main", self.board, act))
+        self.assertEqual(loop_threads, ["off the loop"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -6,9 +6,15 @@ The plugin's listener, on the loopback address. Gate 3 below is the third gate i
 ## Why a request was dropped
 
 Every `204` says why it dropped a request, in an `X-Imessage-Dropped` header holding exactly
-one of `sender`, `empty` or `duplicate`, and no other answer carries it. On `POST /imessage`
-those are a sender off the allow list, an empty text, and a repeat of a text already taken.
+one of `sender`, `empty`, `duplicate` or `session`, and no other answer carries it. On
+`POST /imessage` the first three are a sender off the allow list, an empty text, and a repeat
+of a text already taken; `session` comes only from `POST /imessage/session`
+([Session events](#session-events)).
 A caller such as an n8n relay can then alarm on a sender drop and let a safe retry pass.
+
+With session control on ([session-commands.md](session-commands.md)), a text whose first
+token is `/s` is answered `202` like any text taken, after the same checks, and goes to the
+plugin's session handler instead of the gateway; its one line back is texted to the sender.
 
 ## Sending a text without the model
 
@@ -56,3 +62,32 @@ saying to answer at the Mac. It goes to the first handle on the allow list, thro
 like every other text. `202` means imsg reported `sent`; `502` means it did not, with the
 same JSON body as `/imessage/send` and never the question. Like a send it opens no session
 and checks no toolsets, and nothing of the question reaches the texting profile's model.
+
+## Session events
+
+`POST /imessage/session` takes the `imessage-questions` plugin's four events, which keep the
+board of switched-on sessions and their open prompts
+([session-commands.md](session-commands.md#the-events) has the bodies). The route exists only
+while the texting profile's `IMESSAGE_SHORTCUTS_SESSION_CONTROL` is on, which the listener
+allows only beside a question secret; otherwise it answers `404`. It takes the question
+secret alone, as the question route does.
+
+The same checks come first (`403` off the loopback address, `503` while the platform is not
+serving, `401` without the question secret), then `400` for a body that is not one of the
+four events: an unknown `event` or `kind`, a field missing or not a string, an empty id or
+profile, a prompt whose text holds no words, or any field holding a NUL or a lone surrogate.
+Then:
+
+- `202`: taken. For `prompt_opened` it also means the prompt's text went out, to the first
+  handle on the allow list, with imsg reporting `sent`.
+- `204` with `X-Imessage-Dropped: session`: the event is about a session that is not switched
+  on. Nothing changed and nothing was texted.
+- `204` with `X-Imessage-Dropped: duplicate`: a `prompt_opened` for a prompt already open
+  under the same `request_id`. It is not texted again.
+- `409`: the board is full (8 sessions, or 16 open prompts). Nothing changed.
+- `502`: the prompt's text could not be sent, with imsg's disposition in the same JSON body
+  as `/imessage/send`, never the text. The prompt is taken off the board again, so a retry
+  opens it under a new number.
+
+Nothing of an event is logged but its kind, and no answer carries a question, a command, a
+label, an id or a handle.

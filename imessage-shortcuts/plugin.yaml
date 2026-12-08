@@ -38,3 +38,7 @@ optional_env:
     description: "Turns on POST /imessage/question for the imessage-questions plugin: a secret of its own (at least 32 characters), never the Shortcut's"
     prompt: "Question secret"
     password: true
+  - name: IMESSAGE_SHORTCUTS_SESSION_CONTROL
+    description: "Off unless on, 1, true or yes, and then only beside the question secret: POST /imessage/session and the /s texts that answer, approve once, deny or stop a session switched on at the Mac (docs/session-commands.md)"
+    prompt: "Session control (off unless on)"
+    password: false

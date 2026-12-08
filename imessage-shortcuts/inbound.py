@@ -6,7 +6,9 @@ household assistant's contract, so one Shortcut shape serves both automations). 
 request, from a loopback caller such as n8n's alarms, is the same secret and a JSON object
 of two strings, `to` and `text`. A question, from another profile's `imessage-questions`
 plugin, is a secret of its own and a JSON object of two strings, `question` and `session`.
-The secret is compared first, in constant time; the body is read only after it matches.
+A session event, from the same plugin under the same secret, is a JSON object whose `event`
+names one of four (`parse_session_event`). The secret is compared first, in constant time;
+the body is read only after it matches.
 """
 
 from __future__ import annotations
@@ -16,6 +18,8 @@ import hmac
 import json
 from dataclasses import dataclass
 from datetime import datetime
+
+from .session_board import PromptKind
 
 FIELD_NAMES = ("sender", "sent_at", "text")
 MAXIMUM_BODY_BYTES = 65_536
@@ -146,3 +150,92 @@ def parse_question_request(raw: bytes) -> QuestionRequest:
     if not values["question"].strip():
         raise MalformedMessageError("the field 'question' holds no words")
     return QuestionRequest(**values)
+
+
+@dataclass(frozen=True)
+class SessionOn:
+    """A session switched on at the Mac: its id, the profile that runs it, and a short label."""
+
+    session_id: str
+    profile: str
+    label: str
+
+
+@dataclass(frozen=True)
+class SessionOff:
+    """A session switched off at the Mac."""
+
+    session_id: str
+
+
+@dataclass(frozen=True)
+class PromptOpened:
+    """A switched-on session started waiting on a question or an approval, redacted by Hermes."""
+
+    session_id: str
+    request_id: str
+    kind: PromptKind
+    text: str
+
+
+@dataclass(frozen=True)
+class PromptClosed:
+    """A switched-on session's prompt ended, answered anywhere or timed out."""
+
+    session_id: str
+    request_id: str
+
+
+SessionEvent = SessionOn | SessionOff | PromptOpened | PromptClosed
+# Each event's string fields, the ones that must hold more than whitespace marked True.
+SESSION_EVENT_FIELDS: dict[str, tuple[type, dict[str, bool]]] = {
+    "prompt_closed": (PromptClosed, {"request_id": True, "session_id": True}),
+    "prompt_opened": (PromptOpened, {"kind": True, "request_id": True, "session_id": True, "text": True}),
+    "session_off": (SessionOff, {"session_id": True}),
+    "session_on": (SessionOn, {"label": False, "profile": True, "session_id": True}),
+}
+
+
+def session_event_name(event: SessionEvent) -> str:
+    """The `event` word *event* was posted under."""
+    return next(name for name, (event_type, _) in SESSION_EVENT_FIELDS.items() if isinstance(event, event_type))
+
+
+def has_unsendable_character(value: str) -> bool:
+    """True when *value* holds a NUL or a lone surrogate, which imsg cannot be handed."""
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return True
+    return "\x00" in value
+
+
+def parse_session_event(raw: bytes) -> SessionEvent:
+    """Read one of the four session events out of a body, refusing anything else.
+
+    A blank label is taken: the texts then name the session as "a session".
+
+    Raises:
+        MalformedMessageError: the body is not an object (`read_string_fields`), its `event`
+            is not one of the four, a field the event takes is missing or not a string, an
+            id or the profile is empty, the prompt's text holds no words, the kind is
+            neither `question` nor `approval`, or any field holds a NUL or a lone surrogate.
+            The message names the field, never its value.
+    """
+    event = read_string_fields(raw, ("event",))["event"]
+    if event not in SESSION_EVENT_FIELDS:
+        raise MalformedMessageError("the field 'event' is not one of the four session events")
+    event_type, required = SESSION_EVENT_FIELDS[event]
+    values = read_string_fields(raw, tuple(sorted(required)))
+    for name, must_hold_words in required.items():
+        if has_unsendable_character(values[name]):
+            raise MalformedMessageError(f"the field {name!r} holds a NUL or a lone surrogate")
+        if must_hold_words and not values[name].strip():
+            raise MalformedMessageError(f"the field {name!r} is empty")
+    fields: dict[str, object] = dict(values)
+    if "kind" in values:
+        try:
+            fields["kind"] = PromptKind(values["kind"])
+        except ValueError as error:
+            raise MalformedMessageError("the field 'kind' is neither 'question' nor 'approval'") from error
+    return event_type(**fields)

@@ -54,7 +54,9 @@ act with whatever access the gateway's process has, so a text reaches two toolse
   list says by then.
 - A text's slash command runs only if it is `/new`, `/reset`, `/stop`, or `/approve` or
   `/cancel` in answer to `/new`'s confirmation. Any other, `/model`, `/kanban` or a skill's
-  command among them, reaches the model as words.
+  command among them, reaches the model as words. With session control on (off by default),
+  a text whose first token is `/s` is the one exception: it reaches neither the gateway nor
+  either model, and goes to the plugin's own session handler, below.
 
 Save the list with
 `hermes -p imessage config set platform_toolsets.imessage_shortcuts '["imessage_shortcuts","memory"]'`.
@@ -66,11 +68,16 @@ what it is handed is kept small:
 
 - It holds the question secret and nothing else of the texting profile's: not the Shortcut's
   secret, not a handle. `POST /imessage/question` takes that secret alone, names no recipient,
-  and texts the first handle on the allow list. The other two routes refuse it.
+  and texts the first handle on the allow list. The other two routes refuse it. With session
+  control on, the same secret also posts `POST /imessage/session`, the one way a session or a
+  prompt reaches the board.
 - It posts only to `127.0.0.1` or `::1`, refusing any other host before the secret is sent,
   through no proxy and following no redirect.
-- Only a question is texted (Hermes's `clarify`). An approval's command and a password prompt
-  stay on the Mac, and nothing can be approved or answered by text.
+- With session control off (the default), only a question is texted (Hermes's `clarify`). An
+  approval's command and a password prompt stay on the Mac, and nothing can be approved or
+  answered by text. With it on, see below: a session switched on at the Mac also has its
+  approval's command texted, and a `/s` reply can answer, approve once, deny or stop it. A
+  password prompt stays on the Mac either way.
 - A question answered at the Mac inside the delay (two minutes unless you change it) is never
   texted. One that is texted goes through Apple like any iMessage, so its words leave the Mac;
   the logs of both plugins hold neither the question nor the session's label.
@@ -78,3 +85,26 @@ what it is handed is kept small:
 These are limits on the plugin, not on that profile: an agent there with a shell can read
 either `.env` as you can. The guard that holds against it is the one above, on what a text
 can do.
+
+## What a session command can do
+
+Only with `IMESSAGE_SHORTCUTS_SESSION_CONTROL` on in the texting profile, which is off by
+default ([session-commands.md](session-commands.md)):
+
+- A text whose first token is `/s` is matched after the sender, secret, empty-text and
+  duplicate checks, and never reaches the gateway as a turn or either model.
+- It acts only on a session switched on at the Mac, and only as the board recorded it: it
+  answers a session's open question with your words, approves its open command once or denies
+  it, or interrupts its turn. It cannot send an instruction, start a session, approve for the
+  session or always, or reach a session that is not switched on. No text puts anything on the
+  board.
+- It reaches the session through the gateway's own client protocol, the way the CLI and the
+  TUI do: a ticket from the gateway's control socket naming the session's own profile, never a
+  host-wide one. The code that speaks to the gateway holds a closed list of four methods, and
+  sends an answer only when the attach shows exactly one open prompt of the kind recorded.
+- The phone is the guard, as it is for every text. An answer is free text, so someone holding
+  your unlocked phone could answer a switched-on session's question and then approve the
+  command it leads to. An agent in the asking profile with a shell could switch its own
+  session on or post a prompt to the board, as it can already post a question. A reply still
+  acts only on a prompt of that kind the session really has open, but the text you read is the
+  one that was posted: the plugin does not yet compare it with the command the attach shows.

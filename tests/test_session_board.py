@@ -1,0 +1,142 @@
+"""The board: switched-on sessions and their open prompts, changed only by the event route.
+
+No text reaches these methods except through the event route's four events; a session
+command only reads the board.
+"""
+
+from __future__ import annotations
+
+import unittest
+
+from support import plugin_module
+
+session_board = plugin_module("session_board")
+
+APPROVAL = session_board.PromptKind.APPROVAL
+QUESTION = session_board.PromptKind.QUESTION
+
+
+class BoardTest(unittest.TestCase):
+    def setUp(self):
+        self.board = session_board.SessionBoard()
+
+    def switch_on(self, session_id: str = "local-one", label: str = "dotfiles"):
+        return self.board.switch_on(session_id, "default", label)
+
+    # --- sessions ------------------------------------------------------------------------
+
+    def test_a_switched_on_session_is_listed_under_a_number(self):
+        first = self.switch_on("local-one", "dotfiles")
+        second = self.switch_on("local-two", "notes")
+        self.assertEqual((first.number, second.number), (1, 2))
+        self.assertEqual(self.board.sessions(), (first, second))
+        self.assertEqual(self.board.session(2), second)
+        self.assertEqual((second.session_id, second.profile, second.label), ("local-two", "default", "notes"))
+
+    def test_switching_on_again_keeps_the_number_and_takes_the_new_label(self):
+        first = self.switch_on("local-one", "dotfiles")
+        again = self.switch_on("local-one", "dotfiles-2")
+        self.assertEqual(again.number, first.number)
+        self.assertEqual(self.board.sessions(), (again,))
+
+    def test_session_numbers_are_not_reused_after_a_session_is_switched_off(self):
+        self.switch_on("local-one")
+        self.board.switch_off("local-one")
+        self.assertEqual(self.switch_on("local-two").number, 2)
+        self.assertIsNone(self.board.session(1))
+
+    def test_switching_off_a_session_that_is_not_on_is_refused(self):
+        with self.assertRaises(session_board.SessionNotOnError):
+            self.board.switch_off("local-one")
+
+    def test_the_board_holds_at_most_its_cap_of_sessions(self):
+        for index in range(session_board.MAXIMUM_SESSIONS):
+            self.switch_on(f"local-{index}")
+        with self.assertRaises(session_board.BoardFullError):
+            self.switch_on("local-one-too-many")
+        self.assertEqual(len(self.board.sessions()), session_board.MAXIMUM_SESSIONS)
+        self.switch_on("local-0", "relabelled")  # one already on is not a new one
+        self.assertEqual(session_board.MAXIMUM_SESSIONS, 8)
+
+    # --- prompts -------------------------------------------------------------------------
+
+    def test_a_prompt_opens_under_a_number_for_a_switched_on_session(self):
+        self.switch_on("local-one")
+        prompt = self.board.open_prompt("local-one", "request-a", QUESTION, "Which branch?")
+        self.assertEqual(prompt.number, 1)
+        self.assertEqual(self.board.prompt(1), prompt)
+        self.assertEqual((prompt.session_id, prompt.request_id, prompt.kind, prompt.text),
+                         ("local-one", "request-a", QUESTION, "Which branch?"))
+        self.assertEqual(self.board.prompts_of("local-one"), (prompt,))
+
+    def test_a_prompt_for_a_session_that_is_not_on_is_refused(self):
+        with self.assertRaises(session_board.SessionNotOnError):
+            self.board.open_prompt("local-one", "request-a", QUESTION, "Which branch?")
+        self.assertIsNone(self.board.prompt(1))
+
+    def test_the_same_prompt_posted_twice_is_refused_the_second_time(self):
+        self.switch_on("local-one")
+        self.board.open_prompt("local-one", "request-a", APPROVAL, "rm -rf build")
+        with self.assertRaises(session_board.DuplicatePromptError):
+            self.board.open_prompt("local-one", "request-a", APPROVAL, "rm -rf build")
+        self.assertEqual(len(self.board.prompts_of("local-one")), 1)
+
+    def test_closing_a_prompt_takes_it_off_and_its_number_is_never_reused(self):
+        self.switch_on("local-one")
+        self.board.open_prompt("local-one", "request-a", APPROVAL, "rm -rf build")
+        self.board.close_prompt("local-one", "request-a")
+        self.assertIsNone(self.board.prompt(1))
+        self.assertEqual(self.board.open_prompt("local-one", "request-a", APPROVAL, "rm -rf build").number, 2)
+
+    def test_closing_a_prompt_of_a_session_that_is_not_on_is_refused(self):
+        with self.assertRaises(session_board.SessionNotOnError):
+            self.board.close_prompt("local-one", "request-a")
+
+    def test_closing_a_prompt_that_is_not_open_changes_nothing(self):
+        self.switch_on("local-one")
+        kept = self.board.open_prompt("local-one", "request-a", QUESTION, "Which branch?")
+        self.board.close_prompt("local-one", "request-unknown")
+        self.assertEqual(self.board.prompts_of("local-one"), (kept,))
+
+    def test_a_session_switched_off_takes_its_prompts_with_it(self):
+        self.switch_on("local-one")
+        self.switch_on("local-two")
+        self.board.open_prompt("local-one", "request-a", QUESTION, "Which branch?")
+        kept = self.board.open_prompt("local-two", "request-b", QUESTION, "Which file?")
+        self.board.switch_off("local-one")
+        self.assertIsNone(self.board.prompt(1))
+        self.assertEqual(self.board.prompt(2), kept)
+        self.switch_on("local-one")
+        self.assertEqual(self.board.prompts_of("local-one"), ())
+
+    def test_forgetting_a_prompt_takes_it_off_by_number(self):
+        self.switch_on("local-one")
+        self.board.open_prompt("local-one", "request-a", QUESTION, "Which branch?")
+        self.board.forget_prompt(1)
+        self.assertIsNone(self.board.prompt(1))
+        self.board.forget_prompt(1)  # already gone: nothing to do
+
+    def test_the_board_holds_at_most_its_cap_of_open_prompts(self):
+        self.switch_on("local-one")
+        for index in range(session_board.MAXIMUM_OPEN_PROMPTS):
+            self.board.open_prompt("local-one", f"request-{index}", QUESTION, "Which branch?")
+        with self.assertRaises(session_board.BoardFullError):
+            self.board.open_prompt("local-one", "request-too-many", QUESTION, "Which branch?")
+        self.assertEqual(len(self.board.prompts_of("local-one")), session_board.MAXIMUM_OPEN_PROMPTS)
+        self.assertEqual(session_board.MAXIMUM_OPEN_PROMPTS, 16)
+
+    def test_prompts_are_listed_by_number_across_sessions(self):
+        self.switch_on("local-one")
+        self.switch_on("local-two")
+        first = self.board.open_prompt("local-two", "request-a", QUESTION, "Which file?")
+        second = self.board.open_prompt("local-one", "request-b", APPROVAL, "make test")
+        third = self.board.open_prompt("local-two", "request-c", APPROVAL, "make lint")
+        self.assertEqual(self.board.prompts_of("local-two"), (first, third))
+        self.assertEqual(self.board.prompts_of("local-one"), (second,))
+
+    def test_the_kinds_are_the_two_the_event_route_takes(self):
+        self.assertEqual({kind.value for kind in session_board.PromptKind}, {"approval", "question"})
+
+
+if __name__ == "__main__":
+    unittest.main()
