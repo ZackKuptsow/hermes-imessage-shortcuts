@@ -4,7 +4,8 @@
 - Status: read by Zack on 2026-12-08: "This looks good." He picked the option and the
   sessions it covers on 2026-12-07, before this note existed, from a short basis in chat;
   both picks and his reading are quoted under "Zack's choice". Of the calls this draft made
-  he has ruled on one, the approval text; the rest stand as drafted, not ruled on one by one.
+  he has ruled on two, the approval text and answering a question the gateway asks as a
+  batch; the rest stand as drafted, not ruled on one by one.
 - Sources: Issue #36; smart-home ADRs 0032, 0035 and 0037 and household-assistant ADR 0077,
   read at each repository's `origin/main` on 2026-12-07; this repository's README,
   `docs/security.md`, `docs/http-api.md` and code at `84cc495`; Claude Code's and Hermes
@@ -196,7 +197,8 @@ Option (d), on sessions switched on at the Mac, for Hermes sessions first.
 
 It is the only option that is Messages, keeps every listener on the loopback address, and
 leaves the two-toolset guard on the texting assistant untouched. What it adds is small
-enough to enumerate and to test: a handful of text shapes and four gateway calls.
+enough to enumerate and to test: a handful of text shapes and five gateway calls (four as
+first drafted; the fifth is his ruling of 2026-12-08, under "Zack's choice").
 
 Against the runner-up, (c): it is what the sticky note says and what Remote Control does,
 but it makes the phone a keyboard on this Mac while Ghostty holds Full Disk Access, which is
@@ -237,6 +239,15 @@ told what holds (the loopback listener, the Shortcut's secret, the allow list of
 the switch at the Mac), what "only you" does not cover (whoever can send iMessage as him),
 and that the command in an approval text was the asking plugin's word. Asked "Do you want
 the approval-text gap closed before the test?", he answered "yes".
+
+Later that day, after a read-only look at a throwaway session of his (under "What is proven,
+and what is not"): the look found his waiting question outside the prompts the build read,
+and a command he asked that session to run went through with no approval asked of him,
+because his approval mode is `smart` (a guardian model settles a flagged command and asks a
+person only when it is unsure). He was told that approving by text would therefore seldom
+fire for him, that answering a question is the common case and the build could not do it,
+and that doing it takes a fifth gateway call. Asked "Build question answering on the request
+path next?", he answered "sure".
 
 ## The design of (d)
 
@@ -295,7 +306,10 @@ it would simplify the lookup below and is not required.
    It composes the text from those: the number, the session's label, the question or the
    command, and the reply that answers it. It goes to the first handle on the allow list, as
    a texted question does. When the gateway shows no such prompt within ten seconds, or
-   more than one, nothing is texted.
+   more than one, nothing is texted. A question the gateway asks the session's own client
+   as a batch is read from that request instead: each question gets a number of its own, the
+   one text lists them, and their words pass through Hermes's redaction, forced on, before
+   they are texted.
 4. **The text in.** A text that begins `/s` is a session command. It is matched before the
    gateway sees it and never reaches either model as a turn:
 
@@ -309,11 +323,12 @@ it would simplify the lookup below and is not required.
    whose kind does not fit the reply, gets a fixed line saying so and does nothing.
 5. **Acting on it.** The listener opens the gateway's WebSocket as a client of the profile
    that owns the session (a ticket naming that profile, never `scope: host`), attaches to
-   the session, and sends exactly one of `approval.respond`, `clarify.respond` or
-   `session.interrupt`. It answers the prompt whose id the board recorded when the text
-   went out, and only while the attach still shows that prompt open. The module that speaks to
-   the gateway holds a closed list of the method names it may send, and a test fails when
-   `prompt.submit`, `session.steer` or `session.create` appears in it.
+   the session, and sends exactly one of `approval.respond`, `clarify.respond`,
+   `clarify.lock` (one question of a batch) or `session.interrupt`. It answers the prompt
+   whose id the board recorded when the text went out, and only while the attach still
+   shows that prompt open. The module that speaks to the gateway holds a closed list of the
+   method names it may send, and a test fails when `prompt.submit`, `session.steer` or
+   `session.create` appears in it.
 
 The prefix is the privacy guard as much as the grammar: a household text never begins `/s`,
 so none can be taken for an answer and carried to a coding session's model.
@@ -384,19 +399,23 @@ this branch's research notes for Zack to read; it is committed nowhere until he 
   the listener reads the prompt from the session when it opens, texts that, and binds the
   number to that prompt's own id, so a reply settles only the prompt that was shown. The
   session's label, profile and id are still the poster's word.
-- **A question asked as a batch is not texted, and as read that is every question.** Read
-  in source, never run: a turn's sender can declare that its client answers a whole set of
-  questions at once, and the gateway then hands them to that client as one request, outside
-  the prompts an attach lists (`gateway/session_clarify_batch.py`). The TUI and Desktop
-  declare it on each prompt they send to a gateway that offers it
-  (`ui-tui/src/app/submissionCore.ts`, `apps/desktop/src/api/client.ts`), v0.23.1's gateway
-  offers it (`tui_gateway/methods_voice.py`), and the classic CLI's turns take the same path
-  (`gateway/session_cli_turn.py`). Such a question cannot be read or answered by this build,
-  and a switched-on session gets no text for it, not even the delayed one. So as built,
-  approving, denying and stopping are what a text can do; answering a question waits on a
-  fifth call (the one a client's own panel uses to lock an answer) and a ruling of its own.
-  The live trial shows whether the reading holds. Whether such a session's approvals take a
-  side path of their own was not traced.
+- **A question asked as a batch is answered by a fifth call.** Ruled on 2026-12-08 ("sure")
+  and built. A turn's sender can declare that its client answers a whole set of questions
+  at once, and the gateway then hands them to that client as one request, outside the
+  prompts an attach lists (`gateway/session_clarify_batch.py`); the TUI, Desktop and the
+  classic CLI all do (`ui-tui/src/app/submissionCore.ts`, `apps/desktop/src/api/client.ts`,
+  `gateway/session_cli_turn.py`). Seen live for a CLI session: the question sat under the
+  attach's `open_requests`, and its `prompts` were empty. The listener now reads such a
+  request, numbers each question, and answers one with `clarify.lock`, the call a client's
+  own panel uses; it reads no other request (a password, a secret) and sends no response
+  frame. That request's words are redacted by Hermes only while the profile's setting is
+  on, so the listener forces Hermes's own redaction on them and texts nothing when that
+  fails. Not ruled on: an answer is sent as typed, with no mapping from a choice's number,
+  and a second answer to the same number replaces the first while the batch is open.
+  Whether such a session's approvals take a side path of their own was not traced.
+- **Approvals by text will seldom fire for him.** Found on 2026-12-08: his approval mode is
+  `smart`, so a person is asked only when the guardian model is unsure. The approval half
+  is built and stays; a question is what his sessions usually wait on.
 - **A session's id can change under the switch.** As built, `/text on` records the id
   Hermes gives the command. Read in source: after Hermes compresses a session's context its
   hooks carry a new id, the switch no longer matches, and the session falls back to the
@@ -412,8 +431,22 @@ The build that follows this note on the same branch is described, as built, in
 Proven: what is quoted from the records and the pages; the process tree and the failed open
 of `chat.db`, run once on 2026-12-07.
 
-Read in source or documentation, and never run: that a second client can attach to a session
-another client started and answer its prompt; that a ticket naming the default profile can
+Seen once, on 2026-12-08 with Hermes v0.23.1 and Zack at the Mac, by a read-only script that
+printed shapes and no words: a second client of his own user took a ticket, listed the
+gateway's sessions, attached to a CLI session another client had started, and read that it
+was waiting on one question with two choices, listed under `open_requests`. Nothing was
+answered. The session was waiting before and after; whether his screen changed when the
+script attached, he did not notice.
+
+Seen once more that day, after the fifth call was built: a script that loaded this branch's
+gateway client ran it, as a process of its own, against another throwaway CLI session
+waiting on one question with two choices. The client's read found the question, its
+`clarify.lock` with one word was taken, and by Zack's account at the Mac the card closed on
+its own, the session said he had picked that word, and nothing flickered that he noticed.
+
+Read in source or documentation, and never run: that a second client can answer such a
+session's approval; that the client does the same from inside the gateway's process, where
+the plugin runs it; that a ticket naming the default profile can
 be asked for from inside the gateway's own process, by a plugin of another profile, without
 blocking the gateway; that attaching changes nothing for the client already there, and that
 the plugin's attach, closed when it is done, never leaves a session to be closed for want of
