@@ -1,9 +1,10 @@
 # Zack's coding sessions, steered by text
 
 - Date: 2026-12-07
-- Status: draft, for Zack's approval. He picked the option and the sessions it covers on
-  2026-12-07, before this note existed, from a short basis in chat; both picks are quoted
-  under "Zack's choice" and stay open to change now that the weighing is written down.
+- Status: read by Zack on 2026-12-08: "This looks good." He picked the option and the
+  sessions it covers on 2026-12-07, before this note existed, from a short basis in chat;
+  both picks and his reading are quoted under "Zack's choice". Of the calls this draft made
+  he has ruled on one, the approval text; the rest stand as drafted, not ruled on one by one.
 - Sources: Issue #36; smart-home ADRs 0032, 0035 and 0037 and household-assistant ADR 0077,
   read at each repository's `origin/main` on 2026-12-07; this repository's README,
   `docs/security.md`, `docs/http-api.md` and code at `84cc495`; Claude Code's and Hermes
@@ -229,6 +230,14 @@ on the branch, pushed, and opened as a draft PR on the public repo; never merged
 as filed keeps the build for after his approval of the note; this is his departure from it,
 and it is why the build sits behind this note on one branch, off by default and unmerged.
 
+After reading the note, 2026-12-08, in the same session: "This looks good. I just want to
+make sure a malicious actor doesn't see this public repo's decision records and try to take
+advantage. Is this locked down and allowlisted so that only I can run these commands?" He was
+told what holds (the loopback listener, the Shortcut's secret, the allow list of his handles,
+the switch at the Mac), what "only you" does not cover (whoever can send iMessage as him),
+and that the command in an approval text was the asking plugin's word. Asked "Do you want
+the approval-text gap closed before the test?", he answered "yes".
+
 ## The design of (d)
 
 ### What Hermes offers, and what it does not
@@ -278,10 +287,15 @@ it would simplify the lookup below and is not required.
    the question secret it already holds, on the loopback address: a session switched on or
    off, a prompt opened (its kind, its redacted text, the session's label and id), a prompt
    closed. The listener keeps them on a board in memory: the switched-on sessions, and each
-   open prompt under a short number.
-3. **The text out.** The listener composes it: the number, the session's label, the question
-   or the command, and the reply that answers it. It goes to the first handle on the allow
-   list, as a texted question does.
+   open prompt under a short number. A posted prompt is a signal and no more: its words are
+   never texted (his ruling of 2026-12-08, under "Zack's choice").
+3. **The text out.** When a prompt opens, the listener attaches to the session itself and
+   reads the one open prompt of that kind it has not yet numbered: the gateway's own copy of
+   the question or the command, redacted by Hermes as it records it, and that prompt's id.
+   It composes the text from those: the number, the session's label, the question or the
+   command, and the reply that answers it. It goes to the first handle on the allow list, as
+   a texted question does. When the gateway shows no such prompt within ten seconds, or
+   more than one, nothing is texted.
 4. **The text in.** A text that begins `/s` is a session command. It is matched before the
    gateway sees it and never reaches either model as a turn:
 
@@ -296,8 +310,8 @@ it would simplify the lookup below and is not required.
 5. **Acting on it.** The listener opens the gateway's WebSocket as a client of the profile
    that owns the session (a ticket naming that profile, never `scope: host`), attaches to
    the session, and sends exactly one of `approval.respond`, `clarify.respond` or
-   `session.interrupt`. The answering id comes from the attach: the session's open prompts,
-   of which exactly one must be of the kind the number recorded. The module that speaks to
+   `session.interrupt`. It answers the prompt whose id the board recorded when the text
+   went out, and only while the attach still shows that prompt open. The module that speaks to
    the gateway holds a closed list of the method names it may send, and a test fails when
    `prompt.submit`, `session.steer` or `session.create` appears in it.
 
@@ -364,12 +378,25 @@ this branch's research notes for Zack to read; it is committed nowhere until he 
 - **The command awaiting approval is texted**, redacted by Hermes as its hook hands it over.
   Step 1 texted questions only, because "An approval's command and a password prompt stay on
   the Mac". Approving by text needs the command in the text.
-- **The command he reads is the asking plugin's word.** The listener texts what that plugin
-  posted and does not compare it with the command the attach shows, so an agent in the
-  asking profile with a shell could post one command and have another approved. The
-  stronger design, not built: the listener reads the command from the attach when the
-  prompt opens, texts that, and binds the number to that prompt's own id, so a reply can
-  settle only the prompt that was shown.
+- **The words he reads are the gateway's.** Ruled on 2026-12-08 ("yes" to closing the gap
+  before the test) and built: the first build texted what the asking plugin posted, so an
+  agent in that profile with a shell could post one command and have another approved. Now
+  the listener reads the prompt from the session when it opens, texts that, and binds the
+  number to that prompt's own id, so a reply settles only the prompt that was shown. The
+  session's label, profile and id are still the poster's word.
+- **A question asked as a batch is not texted, and as read that is every question.** Read
+  in source, never run: a turn's sender can declare that its client answers a whole set of
+  questions at once, and the gateway then hands them to that client as one request, outside
+  the prompts an attach lists (`gateway/session_clarify_batch.py`). The TUI and Desktop
+  declare it on each prompt they send to a gateway that offers it
+  (`ui-tui/src/app/submissionCore.ts`, `apps/desktop/src/api/client.ts`), v0.23.1's gateway
+  offers it (`tui_gateway/methods_voice.py`), and the classic CLI's turns take the same path
+  (`gateway/session_cli_turn.py`). Such a question cannot be read or answered by this build,
+  and a switched-on session gets no text for it, not even the delayed one. So as built,
+  approving, denying and stopping are what a text can do; answering a question waits on a
+  fifth call (the one a client's own panel uses to lock an answer) and a ruling of its own.
+  The live trial shows whether the reading holds. Whether such a session's approvals take a
+  side path of their own was not traced.
 - **A session's id can change under the switch.** As built, `/text on` records the id
   Hermes gives the command. Read in source: after Hermes compresses a session's context its
   hooks carry a new id, the switch no longer matches, and the session falls back to the
