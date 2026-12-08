@@ -364,6 +364,21 @@ this branch's research notes for Zack to read; it is committed nowhere until he 
 - **The command awaiting approval is texted**, redacted by Hermes as its hook hands it over.
   Step 1 texted questions only, because "An approval's command and a password prompt stay on
   the Mac". Approving by text needs the command in the text.
+- **The command he reads is the asking plugin's word.** The listener texts what that plugin
+  posted and does not compare it with the command the attach shows, so an agent in the
+  asking profile with a shell could post one command and have another approved. The
+  stronger design, not built: the listener reads the command from the attach when the
+  prompt opens, texts that, and binds the number to that prompt's own id, so a reply can
+  settle only the prompt that was shown.
+- **A session's id can change under the switch.** As built, `/text on` records the id
+  Hermes gives the command. Read in source: after Hermes compresses a session's context its
+  hooks carry a new id, the switch no longer matches, and the session falls back to the
+  delayed question until `/text on` is typed again.
+- **The board's limits.** Eight sessions and sixteen open prompts; past either the event is
+  refused, and nothing is dropped to make room.
+
+The build that follows this note on the same branch is described, as built, in
+`docs/session-commands.md`.
 
 ## What is proven, and what is not
 
@@ -373,11 +388,21 @@ of `chat.db`, run once on 2026-12-07.
 Read in source or documentation, and never run: that a second client can attach to a session
 another client started and answer its prompt; that a ticket naming the default profile can
 be asked for from inside the gateway's own process, by a plugin of another profile, without
-blocking the gateway; that attaching changes nothing for the client already there; that
+blocking the gateway; that attaching changes nothing for the client already there, and that
+the plugin's attach, closed when it is done, never leaves a session to be closed for want of
+a viewer (Hermes arms a close when a session's last viewer drops,
+`gateway/session_authority.py:413-440`); that
 Hermes v0.23.1 fires `on_human_input_request` for a session the gateway hosts (also unproven
 for step 1, which has never run live); that a plugin's slash command reaches a CLI session.
 Each is settled by one live trial with Zack at the Mac, which Issue #36 keeps as its own
 step.
+
+Seen once, by accident, on 2026-12-07 (from the record the builder kept of the run; its raw
+output was not saved): a test's client, a process of Zack's user outside the gateway, was
+given a ticket and a WebSocket by the running gateway, and its `session.resume` for a
+made-up id was refused `not_found`. Nothing else was sent, and the suite now supplies its
+own profile homes and fails if Hermes's profile lookup is called. It shows the ticket path
+works for a same-user process, and nothing about answering a prompt.
 
 ## What follows
 
