@@ -12,6 +12,7 @@ import os
 import socket
 import threading
 import unittest
+from types import MappingProxyType
 from unittest import mock
 
 from support import questions_plugin_module
@@ -117,6 +118,54 @@ class PostQuestionTest(unittest.TestCase):
     def test_the_address_brackets_an_ipv6_loopback_host(self):
         self.assertEqual(listener_client.question_url("::1", 8645), "http://[::1]:8645/imessage/question")
         self.assertEqual(listener_client.question_url("127.0.0.1", 9000), "http://127.0.0.1:9000/imessage/question")
+
+
+class PostSessionEventTest(unittest.TestCase):
+    """The session events go where the question goes, by the same opener."""
+
+    EVENT = MappingProxyType({"event": "session_off", "session_id": "local-0123456789abcdef"})
+
+    def listener(self, **answer: object) -> StandInListener:
+        stand_in = StandInListener(**answer)
+        self.addCleanup(stand_in.close)
+        return stand_in
+
+    def test_an_event_is_posted_as_json_with_the_secret_to_the_session_route(self):
+        stand_in = self.listener()
+        status = listener_client.post_session_event(PostQuestionTest.settings(stand_in.port), self.EVENT)
+        (request,) = stand_in.requests
+        self.assertEqual((status, request["method"], request["path"]), (202, "POST", "/imessage/session"))
+        self.assertEqual(json.loads(request["body"]), self.EVENT)
+        self.assertEqual(request["headers"]["X-Hermes-Secret"], SECRET)
+
+    def test_every_answer_is_returned_as_its_status(self):
+        for status in (202, 204, 400, 401, 404, 409, 502, 503):
+            stand_in = self.listener(status=status)
+            with self.subTest(status=status):
+                self.assertEqual(
+                    listener_client.post_session_event(PostQuestionTest.settings(stand_in.port), self.EVENT), status)
+
+    def test_with_nothing_listening_the_error_names_the_errors_type_alone(self):
+        with self.assertRaises(listener_client.ListenerUnreachableError) as unreachable:
+            listener_client.post_session_event(PostQuestionTest.settings(unused_port()), self.EVENT)
+        self.assertRegex(str(unreachable.exception), r"^the listener could not be reached \(\w+\)$")
+        for kept_out in (SECRET, self.EVENT["session_id"]):
+            self.assertNotIn(kept_out, str(unreachable.exception))
+
+    def test_a_proxy_in_the_environment_is_never_used(self):
+        stand_in = self.listener()
+        proxy = self.listener(status=502)
+        proxied = {name: f"http://127.0.0.1:{proxy.port}" for name in ("http_proxy", "HTTP_PROXY", "all_proxy")}
+        with mock.patch.dict(os.environ, {**proxied, "no_proxy": "", "NO_PROXY": ""}):
+            listener_client.post_session_event(PostQuestionTest.settings(stand_in.port), self.EVENT)
+        self.assertEqual((len(stand_in.requests), proxy.requests), (1, []))
+
+    def test_a_redirect_is_not_followed_and_comes_back_as_its_own_status(self):
+        elsewhere = self.listener()
+        # 302, which urllib would follow for a POST (as a GET, the secret header still on it); it never follows a 307.
+        stand_in = self.listener(status=302, location=f"http://127.0.0.1:{elsewhere.port}/imessage/session")
+        self.assertEqual(listener_client.post_session_event(PostQuestionTest.settings(stand_in.port), self.EVENT), 302)
+        self.assertEqual(elsewhere.requests, [])
 
 
 if __name__ == "__main__":

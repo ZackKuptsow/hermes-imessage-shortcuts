@@ -29,11 +29,16 @@ local LLMs.
   Full Disk Access or your message history.
 - **Locked to you.** An allow list of senders, a shared secret, and a listener that answers only
   on the loopback address. Any one of them stops a stranger.
-- **A text can only do so much.** Each text reaches two toolsets, messaging and memory. A terminal,
-  a browser or a file tool is never on the other end of a text.
+- **A text can only do so much.** Each text reaches two toolsets, messaging and memory. As
+  installed, a terminal, a browser or a file tool is never on the other end of a text. Only if
+  you turn on [answering a session by text](#answering-a-session-by-text-off-by-default) can a
+  text reach a session you switched on at the Mac, which has tools of its own, and then only to
+  answer its question, approve one command once or stop it.
 - **Questions find you.** A session in another profile (your coding agent) that stops to ask
-  something has the question texted to you when nobody answers it at the Mac. It goes out
-  only: you answer at the Mac, and a reply by text never reaches that session.
+  something has the question texted to you when nobody answers it at the Mac. As installed it
+  goes out only: you answer at the Mac, and a reply by text never reaches that session. The one
+  exception is a session you switch on at the Mac for
+  [answering by text](#answering-a-session-by-text-off-by-default).
 - **Proven in the runtime.** CI on macOS installs Hermes Agent with its own script and runs the
   suite inside it.
 
@@ -75,7 +80,9 @@ Hermes tells its plugins when a session starts waiting on a person and when the 
 and cancels it on the second. A question still unanswered when the timer fires is posted to
 the listener, which texts it to the first handle on the allow list with the name of the
 session's workspace folder. Only a question travels this way, never an approval's command or
-a password prompt, and the texting profile's model sees none of it.
+a password prompt, and the texting profile's model sees none of it. A session you switch on
+with `/text on` (below, off by default) skips the timer: its question, and its approval's
+command, are texted at once, in the words the session's gateway holds for them.
 
 ## What you need
 
@@ -188,6 +195,27 @@ A question is texted after two minutes unanswered. To change that, save a number
 `hermes config set plugins.entries.imessage-questions.settings.delay_seconds 300`. The
 settings `host` and `port` follow the listener's if you moved it off `127.0.0.1:8645`.
 
+### Answering a session by text (off by default)
+
+With `IMESSAGE_SHORTCUTS_SESSION_CONTROL=on` beside the question secret in the texting profile,
+type `/text on` in a session at the Mac (the CLI, the TUI or Desktop) to switch it on. Its
+question or approval request is then texted at once with a number (several questions asked
+together come in one text, each with its own number), with a question's choices numbered, and a
+reply such as `/s 3 2`, `/s 4 yes` or `/s stop 2` picks the question's second choice, approves
+the command once, denies it or stops the session, without either model seeing the text. A text
+approves a command only when Hermes would also let you approve it for the whole session: one
+its guard refused, or any other it allows only as a single run, is texted as approvable only at
+the Mac, and a text can still deny it. A text picks only from the choices the session offered:
+the choice's own words are read from the session, never taken from the text, and a question
+that offered none waits at the Mac. Only a session switched on with `/text on words`, typed at
+the Mac, also takes an answer in words, such as `/s 3 use main`; no text can change which.
+`/text off` switches it off, and a session never switched on keeps everything above: its
+question is texted after the delay, and a reply by text never reaches it. It has not yet run end
+to end: its gateway client has read and answered throwaway sessions' questions from a script,
+once with a word and once with a pick, with Zack at the Mac. No approval has been answered.
+[docs/session-commands.md](docs/session-commands.md) has the commands, the replies `/text`
+gives, what a text cannot do, and what is not proven.
+
 ### What is not here
 
 The secrets, your handle, and the model choice live in the profiles (`P/.env`, `P/config.yaml`,
@@ -207,7 +235,8 @@ adapter refuses to run if a setting or a Hermes upgrade would widen that.
 
 The question route has a secret of its own, so the profile that asks holds no key that posts
 a text as you or sends to a handle it names: it can have one question texted to the first
-handle on the allow list, and nothing else. A question's words do leave the Mac, through
+handle on the allow list, and with session control on, a switched-on session's prompts too,
+and nothing else. A question's words, and an approval's command, do leave the Mac, through
 Apple, like any iMessage.
 
 The whole model is in [docs/security.md](docs/security.md), and every status code in
@@ -229,7 +258,7 @@ The optional tool, and the fixed phrases that go around the model, are in
 | Path | What it is |
 |---|---|
 | `imessage-shortcuts/` | the plugin: `adapter.py` (the loopback listener, `POST /imessage` for texts and `POST /imessage/send` for a text out without the model, each `204` saying why in `X-Imessage-Dropped`, and the replies), `handles.py` (canonical handles and the allow list), `allowed_toolsets.py` (the closed list of toolsets a text may reach), `inbound.py` (the request's shape), `imsg.py` (finding and calling imsg), `household.py` and `tools.py` (the optional forward), `fixed_phrases.py` (the texts that go to the household service around the model), `registration.py`, `plugin.yaml` |
-| `imessage-questions/` | the second plugin, for the profile whose sessions ask: `asking.py` (the two hooks around a session's wait on a person), `waiting.py` (one timer per unanswered question), `listener_client.py` (the post to `/imessage/question`, with no proxy and no redirect), `settings.py` (the secret, the delay and the listener's address, each checked) |
+| `imessage-questions/` | the second plugin, for the profile whose sessions ask: `asking.py` (the two hooks around a session's wait on a person), `waiting.py` (one timer per unanswered question), `text_command.py` (`/text on`, `/text off` and `/text`, typed in a session), `switched_on.py` (the switched-on sessions, in memory), `session_hooks.py` (a switched-on session's prompts and its end, posted as session events; every other session to `asking.py`), `session_events.py` (the events' bodies), `event_worker.py` (the one thread that posts them, in order), `listener_client.py` (the posts to `/imessage/question` and `/imessage/session`, with no proxy and no redirect), `settings.py` (the secret, the delay and the listener's address, each checked) |
 | `bin/imessage-reply` | sends one iMessage, only to a handle on the allow list; a check that imsg works |
 | `bin/household-forward` | forwards one command from a terminal; prints only whether the answer was delivered |
 | `n8n/` | n8n as its own macOS user under a LaunchDaemon: `install.sh`, `watch-egress.sh`, the plist in `launchd/`; the relay workflow as a value-free template in `workflows/`, beside its two alarm workflows, `relay-failed.json` and `inbound-heartbeat.json`, with `render.py`, `export.py`, `import.sh` and `n8n-cli.sh` to move each of the three between git and the instance; `check_relay.py`, run at the Mac, which breaks each gate and reads the rows and the alarm each post leaves; and its own `README.md` |
@@ -266,10 +295,11 @@ yet. Shortcuts hands over the sender's handle in whatever written form it has; e
 form is accepted, and a contact's name is refused rather than resolved, since imsg resolves a
 name through Contacts and would send to whoever it matched.
 
-A session's question goes out and its answer does not come back by text: a reply to it reaches
-the texting assistant like any other text, which knows nothing of the question. Only questions
-are texted, each with its choices left at the Mac, and two sessions in one folder carry the
-same label.
+As installed, a session's question goes out and its answer does not come back by text: a reply
+to it reaches the texting assistant like any other text, which knows nothing of the question.
+Only questions are texted, each with its choices left at the Mac, and two sessions in one
+folder carry the same label. A session switched on for
+[answering by text](#answering-a-session-by-text-off-by-default) is the exception.
 
 ## License
 

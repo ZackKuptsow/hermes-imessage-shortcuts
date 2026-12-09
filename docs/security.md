@@ -54,7 +54,9 @@ act with whatever access the gateway's process has, so a text reaches two toolse
   list says by then.
 - A text's slash command runs only if it is `/new`, `/reset`, `/stop`, or `/approve` or
   `/cancel` in answer to `/new`'s confirmation. Any other, `/model`, `/kanban` or a skill's
-  command among them, reaches the model as words.
+  command among them, reaches the model as words. With session control on (off by default),
+  a text whose first token is `/s` is the one exception: it reaches neither the gateway nor
+  either model, and goes to the plugin's own session handler, below.
 
 Save the list with
 `hermes -p imessage config set platform_toolsets.imessage_shortcuts '["imessage_shortcuts","memory"]'`.
@@ -66,15 +68,81 @@ what it is handed is kept small:
 
 - It holds the question secret and nothing else of the texting profile's: not the Shortcut's
   secret, not a handle. `POST /imessage/question` takes that secret alone, names no recipient,
-  and texts the first handle on the allow list. The other two routes refuse it.
+  and texts the first handle on the allow list. The other two routes refuse it. With session
+  control on, the same secret also posts `POST /imessage/session`, the one way a session or a
+  prompt reaches the board.
 - It posts only to `127.0.0.1` or `::1`, refusing any other host before the secret is sent,
   through no proxy and following no redirect.
-- Only a question is texted (Hermes's `clarify`). An approval's command and a password prompt
-  stay on the Mac, and nothing can be approved or answered by text.
+- With session control off (the default), only a question is texted (Hermes's `clarify`). An
+  approval's command and a password prompt stay on the Mac, and nothing can be approved or
+  answered by text. With it on, see below: a session switched on at the Mac, by `/text on`
+  typed in it, also has its approval's command texted, and a `/s` reply can pick one of its
+  question's choices, approve once (never a command Hermes's guard refused), deny or stop it;
+  only `/text on words`, typed in the session, also lets a reply answer in words. A password
+  prompt stays on the Mac either way.
+  Only a session the gateway hosts (the CLI, the TUI, Desktop) can be switched on: the command
+  refuses a chat on a messaging platform.
 - A question answered at the Mac inside the delay (two minutes unless you change it) is never
-  texted. One that is texted goes through Apple like any iMessage, so its words leave the Mac;
-  the logs of both plugins hold neither the question nor the session's label.
+  texted. A switched-on session's question and approval are posted the moment they are asked,
+  with no delay, so they are texted even when you answer at the Mac a second later. One that
+  is texted goes through Apple like any iMessage, so its words leave the Mac; the logs of both
+  plugins hold neither the question, nor the command, nor the session's label or id.
 
 These are limits on the plugin, not on that profile: an agent there with a shell can read
 either `.env` as you can. The guard that holds against it is the one above, on what a text
 can do.
+
+## What a session command can do
+
+Only with `IMESSAGE_SHORTCUTS_SESSION_CONTROL` on in the texting profile, which is off by
+default ([session-commands.md](session-commands.md)):
+
+- A text whose first token is `/s` is matched after the sender, secret, empty-text and
+  duplicate checks, and never reaches the gateway as a turn or either model.
+- It acts only on a session switched on at the Mac, and only as the board recorded it: it picks
+  one of the choices a session's open question offered, approves its open command once or
+  denies it, or interrupts its turn; in a session switched on with `/text on words` it can also
+  answer a question with your words. It cannot send an instruction, start a session, approve
+  for the session or always, reach a session that is not switched on, or change what a session
+  takes. No text puts anything on the board.
+- A text cannot approve a command Hermes's guard refused. Under `smart` approvals a refused
+  command is put to a person as a one-time override, once or deny, and the gateway then lists
+  only those two choices for it, as it does for every prompt it allows only as a single run (an
+  edit, a write to a protected file). The attach names no refusal beyond that, so a text may
+  approve only an approval whose choices also list `session`, checked when its text goes out
+  and again on the attach that would answer it. Any other is texted as approvable only at the
+  Mac: a `/s 4 yes` to it sends nothing, not even an attach, and a `/s 4 no` still denies it.
+- A pick carries only the choice's number. The code that speaks to the gateway reads the
+  question again from the session, in the same attach that checks it is still open, and sends
+  the choice's own words as the gateway holds them, what Hermes's own clients send for a pick;
+  when the session now offers another number of choices, or none with that number, nothing is
+  sent. In a session switched on with `/text on` (choices only), anything else a text says to a
+  question is refused before the gateway is reached, and a question that offered no choices
+  waits at the Mac, so no string a text carried reaches the session.
+- It reaches the session through the gateway's own client protocol, the way the CLI and the
+  TUI do: a ticket from the gateway's control socket naming the session's own profile, never a
+  host-wide one. The code that speaks to the gateway holds a closed list of five methods
+  (attach, answer a question, lock one question of a batch, answer an approval, interrupt),
+  and never answers a server request with a frame of its own. The words texted for a prompt
+  are the gateway's own, read from the session when it opens, and an answer goes only to the
+  prompt whose id was recorded with its number (for a batch question, its request's id and
+  its question id), while the attach still shows it open. A password or secret request the
+  session sends its viewers is never read or texted.
+- A batch question's words reach the attach as the clarify tool's display copy, which Hermes
+  redacts only while the profile's `security.redact_secrets` is on, so the listener passes
+  each question and choice through Hermes's own redaction forced on, as Hermes's human-input
+  hooks do for a plugin, and texts nothing when that fails.
+- The phone is the guard, as it is for every text. Under Hermes's `smart` approval mode a
+  guardian model runs a flagged command it judges safe without asking anyone, so what a text
+  answers can lead to commands no person is asked about; a person is asked only when it is
+  unsure, or when it refuses one, for an override. That is why words are off unless typed for
+  one session at the Mac: someone holding your unlocked phone can pick among the choices a
+  switched-on session offered, and only in a session switched on with `/text on words` send it
+  words, then approve the command it leads to, unless the guard refused that command. An agent
+  in the asking profile with a shell could switch its own session on, with words, or post that
+  a prompt opened, as it can already post a question: the answer mode, like the label, is the
+  poster's word. The words it posts are never texted: the listener texts the question or
+  command the session's gateway holds, as Hermes redacted it, and records that prompt's own id
+  and whether it may be approved by text, so a `/s 4 yes` approves the command you read and no
+  other. When the gateway shows nothing new of that kind, or more than one new thing, nothing
+  is texted.

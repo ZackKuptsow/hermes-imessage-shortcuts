@@ -42,6 +42,18 @@ never to the gateway, once every check on the text has passed, so the model sees
 the answer (smart-home ADR 0037). If the forward cannot run, the text goes to the gateway as
 before. If it runs and fails, Zack is texted the outcome's fixed summary.
 
+Session control is off unless the profile sets IMESSAGE_SHORTCUTS_SESSION_CONTROL, beside a
+question secret (docs/session-commands.md). While it is on, `POST /imessage/session` takes the
+`imessage-questions` plugin's four events under the question secret and keeps the board of
+switched-on sessions and their open prompts (`session_board`), texting each prompt as it
+opens in the words the session's gateway holds for it, read through the gateway's client
+protocol, never in the words posted; and a text whose first token is `/s` goes, once every check on the text has passed, to
+`session_control` and never to the gateway: it lists the board, or picks a question's choice
+(or, in a session switched on with words, answers it), approves once, denies or stops one
+switched-on session through the gateway's own client protocol (`gateway_session_client`, a
+closed list of five methods). While it is off, both behave as before: the route answers 404
+and `/s` reaches the model as words.
+
 Nothing here logs a text, a handle or the secret.
 """
 
@@ -50,8 +62,10 @@ from __future__ import annotations
 import asyncio
 import enum
 import logging
+from collections.abc import Coroutine
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import hermes_yaml  # its YAMLError is what Hermes's config reader raises on a broken file
 from aiohttp import web
@@ -63,7 +77,21 @@ from gateway.platforms.helpers import MessageDeduplicator, send_chunks, strip_ma
 from hermes_cli.config import get_config_path
 from hermes_constants import get_hermes_home
 
-from . import allowed_toolsets, fixed_phrases, handles, held_texts, household, imsg, inbound, question_text
+from . import (
+    allowed_toolsets,
+    fixed_phrases,
+    gateway_session_client,
+    handles,
+    held_texts,
+    household,
+    imsg,
+    inbound,
+    question_text,
+    session_board,
+    session_control,
+    session_grammar,
+    session_text,
+)
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8645
@@ -76,15 +104,20 @@ ENV_IMSG = "IMESSAGE_SHORTCUTS_IMSG"
 ENV_PORT = "IMESSAGE_SHORTCUTS_PORT"
 ENV_QUESTION_SECRET = "IMESSAGE_SHORTCUTS_QUESTION_SECRET"  # noqa: S105 -- an env name, not a secret
 ENV_SECRET = "IMESSAGE_SHORTCUTS_SECRET"  # noqa: S105 -- an env name, not a secret
+ENV_SESSION_CONTROL = "IMESSAGE_SHORTCUTS_SESSION_CONTROL"
 INGRESS_PATH = "/imessage"
 LOG_PREFIX = "[imessage_shortcuts]"
 LOOPBACK_ADDRESSES = frozenset({"127.0.0.1", "::1"})
 MAX_MESSAGE_LENGTH = 4000
 PARTIAL_OVERFLOW_KEY = "partial_overflow"  # send_chunks's mark of a send that failed after earlier chunks landed
 PLATFORM_NAME = "imessage_shortcuts"
+# The session route's answer when a prompt's own copy could not be read from its session:
+# nothing was texted and nothing went on the board (docs/http-api.md, "Session events").
+PROMPT_NOT_READ_STATUS = 424
 QUESTION_PATH = "/imessage/question"
 ROUTED_FAILURE_TEXT = "Something went wrong reaching the household assistant, so that may not have been done."
 SEND_PATH = "/imessage/send"
+SESSION_PATH = "/imessage/session"
 # The gateway commands a text may run (smart-home ADR 0035): a fresh session, stopping a
 # reply, and the two replies to /new's confirmation. Any other reaches the model as words.
 TEXT_COMMANDS = frozenset({"approve", "cancel", "new", "reset", "stop"})
@@ -104,6 +137,7 @@ class DropReason(enum.Enum):
     DUPLICATE = "duplicate"
     EMPTY = "empty"  # the ingress only: the send endpoint answers an empty text 400
     SENDER = "sender"  # on the send endpoint, the recipient
+    SESSION = "session"  # the session route only: an event about a session that is not switched on
 
 
 def dropped_response(reason: DropReason) -> web.Response:
@@ -149,6 +183,7 @@ class StartupSettings:
     port: int
     question_secret: str = field(repr=False)  # "" while the listener takes no questions
     secret: str = field(repr=False)
+    session_control: bool = False  # IMESSAGE_SHORTCUTS_SESSION_CONTROL, off unless set
 
 
 def allow_list_path() -> Path:
@@ -232,7 +267,8 @@ def read_startup_settings() -> StartupSettings:
         StartupRefusedError: the profile is not the texting profile, its config.yaml
             cannot be read, a text could reach a toolset beyond the two, the host is not
             a loopback address, a secret is short, the question secret is the Shortcut's,
-            the allow-all switch is on, the allow lists disagree, or imsg is missing.
+            session control is on without a question secret, the allow-all switch is on,
+            the allow lists disagree, or imsg is missing.
     """
     check_texting_profile()
     try:
@@ -255,6 +291,10 @@ def read_startup_settings() -> StartupSettings:
     if question_secret == secret:
         # The profile that asks holds the question secret; this one posts texts as the owner.
         raise StartupRefusedError(f"{ENV_QUESTION_SECRET} must not be {ENV_SECRET}'s value: give it its own")
+    session_control = get_scoped_secret(ENV_SESSION_CONTROL, "").strip().lower() in TRUTHY_VALUES
+    if session_control and not question_secret:
+        # The events that fill the board come under the question secret; without one it stays empty.
+        raise StartupRefusedError(f"{ENV_SESSION_CONTROL} is on without {ENV_QUESTION_SECRET}: set both, or neither")
     if get_scoped_secret(ENV_ALLOW_ALL, "").strip().lower() in TRUTHY_VALUES:
         raise StartupRefusedError(f"{ENV_ALLOW_ALL} is on; this platform serves the allow list alone")
     try:
@@ -270,7 +310,7 @@ def read_startup_settings() -> StartupSettings:
     except imsg.ImsgMissingError as error:
         raise StartupRefusedError(str(error)) from error
     return StartupSettings(allowed=allowed, host=host, imsg_path=imsg_path, port=int(port_text),
-                           question_secret=question_secret, secret=secret)
+                           question_secret=question_secret, secret=secret, session_control=session_control)
 
 
 class ImessageShortcutsAdapter(BasePlatformAdapter):
@@ -299,6 +339,8 @@ class ImessageShortcutsAdapter(BasePlatformAdapter):
         application.router.add_post(SEND_PATH, self._handle_send)
         if settings.question_secret:
             application.router.add_post(QUESTION_PATH, self._handle_question)
+        if settings.session_control and settings.question_secret:
+            application.router.add_post(SESSION_PATH, self._handle_session_event)
         self._runner = web.AppRunner(application, access_log=None)
         await self._runner.setup()
         self._settings = settings
@@ -318,6 +360,9 @@ class ImessageShortcutsAdapter(BasePlatformAdapter):
                     f"for {len(settings.allowed)} handle(s)")
         if settings.question_secret:
             logger.info(f"{LOG_PREFIX} taking other profiles' questions on {QUESTION_PATH}")
+        if settings.session_control:
+            logger.info(f"{LOG_PREFIX} session control is on: taking session events on {SESSION_PATH}, "
+                        "and /s texts go to the switched-on sessions")
         return True
 
     async def disconnect(self) -> None:
@@ -358,7 +403,9 @@ class ImessageShortcutsAdapter(BasePlatformAdapter):
         A 204's X-Imessage-Dropped says why: `sender`, `empty` or `duplicate`. 403 from a peer
         off the loopback address; 503 while the platform is not serving, or once the profile
         would let a text reach a toolset beyond the two. A taken text goes to the household
-        service when it is exactly a fixed phrase (`_route_fixed_phrase`), else to the gateway.
+        service when it is exactly a fixed phrase (`_route_fixed_phrase`); with session control on,
+        one whose first token is `/s` to the session handler (`_answer_session_command`); any
+        other to the gateway.
         """
         settings = self._admit(request)
         if isinstance(settings, web.Response):
@@ -384,6 +431,10 @@ class ImessageShortcutsAdapter(BasePlatformAdapter):
             return dropped_response(DropReason.EMPTY)
         if self._deduplicator.is_duplicate(posted.key()):
             return dropped_response(DropReason.DUPLICATE)
+        if settings.session_control and session_grammar.is_session_command(posted.text):
+            # A session command: never a turn, never held for the household forward.
+            self._run_in_background(self._answer_session_command(settings, sender, posted.text))
+            return web.Response(status=202)
         message_id = posted.key()[:16]
         # household_forward posts this text, found by the id the gateway binds for its turn.
         held_texts.LATEST_TEXTS.hold(sender, message_id, posted.text)
@@ -394,10 +445,30 @@ class ImessageShortcutsAdapter(BasePlatformAdapter):
             event.allow_gateway_control = False  # it reaches the model as words (smart-home ADR 0035)
         handling = (self._route_fixed_phrase(settings, posted, sender, event)
                     if fixed_phrases.is_fixed_phrase(posted.text) else self.handle_message(event))
+        self._run_in_background(handling)
+        return web.Response(status=202)
+
+    def _run_in_background(self, handling: Coroutine[Any, Any, None]) -> None:
+        """Run *handling* after the Shortcut has its answer, holding the task until it ends."""
         task = asyncio.create_task(handling)
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
-        return web.Response(status=202)
+
+    async def _answer_session_command(self, settings: StartupSettings, sender: str, text: str) -> None:
+        """Carry out a session command and text the sender its one line back.
+
+        The log gets the outcome's word alone; an unexpected failure gets its type and the
+        gateway's fixed line, so nothing awaiting this task loses the reply silently.
+        """
+        try:
+            reply = await session_control.answer_session_text(text, session_board.BOARD,
+                                                              gateway_session_client.act_on_session)
+        except Exception as error:  # noqa: BLE001 -- nothing awaits this task, so a raise would lose the reply
+            logger.error(f"{LOG_PREFIX} a session command failed: {type(error).__name__}")
+            await self._send_text(settings, sender, session_text.GATEWAY_FAILED_TEXT)
+            return
+        logger.info(f"{LOG_PREFIX} answered a session command: {reply.outcome}")
+        await self._send_text(settings, sender, reply.text)
 
     async def _route_fixed_phrase(self, settings: StartupSettings, posted: inbound.PostedMessage, sender: str,
                                   event: MessageEvent) -> None:
@@ -491,6 +562,94 @@ class ImessageShortcutsAdapter(BasePlatformAdapter):
         logger.info(f"{LOG_PREFIX} texted a question for another profile's session")
         return web.Response(status=202)
 
+    async def _handle_session_event(self, request: web.Request) -> web.Response:
+        """Apply one of the `imessage-questions` plugin's session events to the board.
+
+        The route exists only while session control is on (with a question secret, which the
+        start checks require), so otherwise aiohttp answers 404. 403, 503 and 401 as the
+        question route answers them, under the question secret; 400 when malformed
+        (`inbound.parse_session_event`). A 204 with X-Imessage-Dropped `session` for an event
+        about a session that is not switched on, or `duplicate` for a prompt already open;
+        409 when the board is full or a batch would pass its cap. A prompt that opens is read
+        from the session itself (`_read_gateway_prompt`): one prompt, or each question of one
+        batch request. The gateway's own words go to the first handle on the allow list in one
+        text, never the posted text: 202 when imsg reported `sent`, 502 with imsg's disposition
+        when it did not, and then what opened leaves the board; 424 when the session's attach
+        failed or showed nothing new of the event's kind that the event could be told is its
+        own, with nothing texted and nothing on the board. Every other event taken is a 202.
+        The log gets the event's kind alone, and for a 424 a bounded word on why.
+        """
+        settings = self._admit(request, as_a_question=True)
+        if isinstance(settings, web.Response):
+            return settings
+        try:
+            event = inbound.parse_session_event(await request.read())
+        except inbound.MalformedMessageError as error:
+            logger.warning(f"{LOG_PREFIX} refused a session event: {error}")
+            return web.Response(status=400)
+        board = session_board.BOARD
+        try:
+            if isinstance(event, inbound.PromptOpened):
+                session = board.check_can_open(event.session_id, event.request_id)
+                read = await self._read_gateway_prompt(board, event, session)
+                if not read.prompts:
+                    logger.warning(f"{LOG_PREFIX} refused a session event: no prompt to text ({read.reason})")
+                    return web.Response(status=PROMPT_NOT_READ_STATUS)
+                # Checked again: the board may have changed while the gateway was read. A batch
+                # opens one prompt per question, or none when it would pass the cap.
+                prompts = board.open_prompts(event.session_id, event.request_id, event.kind, read.prompts)
+                return await self._text_prompts(settings, board, prompts)
+            if isinstance(event, inbound.SessionOn):
+                board.switch_on(event.session_id, event.profile, event.label, event.answers)
+            elif isinstance(event, inbound.SessionOff):
+                board.switch_off(event.session_id)
+            else:
+                board.close_prompt(event.session_id, event.request_id)
+        except session_board.SessionNotOnError:
+            return dropped_response(DropReason.SESSION)
+        except session_board.DuplicatePromptError:
+            return dropped_response(DropReason.DUPLICATE)
+        except session_board.BoardFullError as error:
+            logger.warning(f"{LOG_PREFIX} refused a session event: {error}")
+            return web.Response(status=409)
+        logger.info(f"{LOG_PREFIX} took a session event: {inbound.session_event_name(event)}")
+        return web.Response(status=202)
+
+    @staticmethod
+    async def _read_gateway_prompt(board: session_board.SessionBoard, event: inbound.PromptOpened,
+                                   session: session_board.SwitchedOnSession) -> gateway_session_client.PromptRead:
+        """The gateway's own copy of the prompt *event* reports, read from the session off the event loop.
+
+        The one open prompt of the event's kind, or for a question the one batch request, that
+        the board has not numbered for the session already
+        (`gateway_session_client.read_new_prompt`, which waits a bounded while for the gateway
+        to record it); the event's own text plays no part.
+        """
+        target = gateway_session_client.SessionTarget(profile=session.profile, session_id=session.session_id)
+        kind = (gateway_session_client.HERMES_APPROVAL_KIND if event.kind is session_board.PromptKind.APPROVAL
+                else gateway_session_client.HERMES_QUESTION_KIND)
+        return await asyncio.to_thread(gateway_session_client.read_new_prompt, target, kind,
+                                       board.numbered_prompt_ids(event.session_id))
+
+    async def _text_prompts(self, settings: StartupSettings, board: session_board.SessionBoard,
+                            prompts: tuple[session_board.OpenPrompt, ...]) -> web.Response:
+        """Text what one event opened, in one text; when it cannot go out, take all of it off the board again."""
+        session = board.session_for(prompts[0].session_id)
+        label, answers = (session.label, session.answers) if session else ("", session_board.AnswerMode.CHOICES)
+        text = session_text.compose_prompts_text(prompts, label, answers)
+        # A command to approve must read as the session will run it, so it skips the Markdown strip.
+        as_written = prompts[0].kind is session_board.PromptKind.APPROVAL
+        sent = await self._send_text(settings, settings.allowed[0], text, as_written=as_written)
+        if not sent.result.success:
+            for prompt in prompts:
+                board.forget_prompt(prompt.number)
+            if isinstance(sent.refusal, imsg.UnsendableTextRefusedError):
+                logger.warning(f"{LOG_PREFIX} refused a session event: its text cannot be sent")
+                return web.Response(status=400)
+            return web.json_response(sent.failure_body(), status=502)
+        logger.info(f"{LOG_PREFIX} took a session event: prompt_opened")
+        return web.Response(status=202)
+
     async def send(self, chat_id: str, content: str, reply_to: str | None = None,
                    metadata: dict | None = None) -> SendResult:
         """Send *content* to *chat_id* through imsg, refusing any handle off the allow list."""
@@ -499,15 +658,17 @@ class ImessageShortcutsAdapter(BasePlatformAdapter):
             return SendResult(success=False, error="the platform is not connected")
         return (await self._send_text(settings, chat_id, content)).result
 
-    async def _send_text(self, settings: StartupSettings, handle: str, content: str) -> TextSent:
+    async def _send_text(self, settings: StartupSettings, handle: str, content: str, *,
+                         as_written: bool = False) -> TextSent:
         """Send *content* to *handle* as plain text, chunked, each chunk through imsg off the event loop.
 
         The adapter's one way out, for a reply and the send endpoint alike. The whole text
         passes imsg's refusals before it is split (a handle off the allow list, an empty text,
         a character imsg cannot be handed), so no refusal arrives after a chunk went out; the
-        first chunk that fails stops the rest.
+        first chunk that fails stops the rest. With *as_written* the Markdown strip is skipped,
+        for a text composed here whose characters must arrive unchanged (a command to approve).
         """
-        text = self.format_message(content)
+        text = content if as_written else self.format_message(content)
         try:
             imsg.check_send(text, handle, settings.allowed)
         except imsg.SendRefusedError as error:

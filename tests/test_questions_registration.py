@@ -37,7 +37,9 @@ class HookContext:
     """Stands in for Hermes's PluginContext: it records what the plugin registers and answers what it reads."""
 
     def __init__(self, saved: dict | None = None, workspace: str = WORKSPACE):
+        self.commands: dict[str, Callable[..., str]] = {}
         self.hooks: dict[str, Callable[..., None]] = {}
+        self.profile_name = "default"
         self.saved = saved or {}
         self.unload_callbacks: list[Callable[[], None]] = []
         self.workspace = workspace
@@ -47,6 +49,10 @@ class HookContext:
 
     def on_unload(self, callback: Callable[[], None]) -> None:
         self.unload_callbacks.append(callback)
+
+    def register_command(self, name: str, handler: Callable[..., str], description: str = "", args_hint: str = "",
+                         **_: object) -> None:
+        self.commands[name] = handler
 
     def register_hook(self, hook_name: str, callback: Callable[..., None], **_: object) -> None:
         self.hooks[hook_name] = callback
@@ -62,14 +68,16 @@ def question_request(request_id: str = "request-1") -> dict:
 
 @unittest.skipUnless(hermes_is_importable() or hermes_is_required(), "needs Hermes's interpreter (gateway)")
 class RegistrationTest(unittest.TestCase):
-    def test_the_entry_point_registers_exactly_the_hooks_the_manifest_names(self):
+    def test_the_entry_point_registers_exactly_the_hooks_the_manifest_names_and_the_text_command(self):
         import hermes_yaml
 
         context = HookContext()
         questions_plugin_package().register(context)
         manifest = hermes_yaml.safe_load((QUESTIONS_PLUGIN_DIRECTORY / "plugin.yaml").read_text(encoding="utf-8"))
-        self.assertEqual(sorted(context.hooks), ["on_human_input_request", "on_human_input_resolved"])
+        self.assertEqual(sorted(context.hooks), ["on_human_input_request", "on_human_input_resolved",
+                                                 "on_session_finalize"])
         self.assertEqual(sorted(manifest["provides_hooks"]), sorted(context.hooks))
+        self.assertEqual(sorted(context.commands), ["text"])
 
     def test_unloading_the_plugin_cancels_the_questions_still_waiting(self):
         context = HookContext(saved={"delay_seconds": 600})
