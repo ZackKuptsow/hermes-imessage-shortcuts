@@ -6,7 +6,8 @@ begins `/s` answers it, by default only by picking one of the choices the questi
 The texting assistant's model never sees either. The decision behind
 it is the design note,
 [2026-12-07-coding-sessions-by-text-design.md](superpowers/specs/2026-12-07-coding-sessions-by-text-design.md),
-option (d).
+option (d). The records that allow it on Zack's Mac are smart-home ADR 0055 and
+household-assistant ADR 0106, both accepted on 2026-12-09.
 
 It has not run end to end: see [What is not proven](#what-is-not-proven), and
 [What was seen live](#what-was-seen-live) for the three looks at a real gateway, two of which

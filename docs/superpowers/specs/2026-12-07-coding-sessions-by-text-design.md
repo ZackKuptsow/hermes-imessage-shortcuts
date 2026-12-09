@@ -6,7 +6,9 @@
   both picks and his reading are quoted under "Zack's choice". Of the calls this draft made
   he has ruled on five: the approval text, answering a question the gateway asks as a
   batch, what a text may answer with, words by text given what such a session can reach,
-  and what a text may approve. The rest stand as drafted, not ruled on one by one.
+  and what a text may approve. The rest stand as drafted, not ruled on one by one. On
+  2026-12-09 he accepted the two records that govern the build, smart-home ADR 0055 and
+  household-assistant ADR 0106.
 - Sources: Issue #36; smart-home ADRs 0032, 0035 and 0037 and household-assistant ADR 0077,
   read at each repository's `origin/main` on 2026-12-07; this repository's README,
   `docs/security.md`, `docs/http-api.md` and code at `84cc495`; Claude Code's and Hermes
@@ -286,6 +288,13 @@ written: "A text may approve only a command the guardian was unsure about. A com
 guardian refused is texted as refused; it can be denied by text and approved only at the
 Mac. One small build pass."
 
+On 2026-12-09, after the smart-home record and an amending record for household-assistant
+ADR 0077 had been put up as draft pull requests with what to read for: "Read and accept
+them. We can have more strict security in place later. We should add a general security
+overhaul ticket to both repos that touch the inbound messages and Ghostty access". The
+calls those records list as the session's were accepted with them, not one by one, and
+whether the partner is told stays his to decide.
+
 ## The design of (d)
 
 ### What Hermes offers, and what it does not
@@ -409,14 +418,14 @@ runs no gateway command of its own.
 
 ## The record a guard change amends
 
-A new smart-home ADR, superseding ADR 0035's Decision bullets "A text reaches two tools" and
-"A text's slash commands are words, but for five" for the `/s` commands alone: the texting
-assistant's toolsets stay two, and a sixth command family acts on a switched-on session
-through the gateway's client protocol. It should restate ADR 0032's consequence for the
-phone as it now reads for (d), and name `docs/security.md` and the README's promise as the
-texts that change with the build. Household-assistant ADR 0077 is not amended: the partner's
-texts are not touched, and no household text reaches a coding session. A draft sits beside
-this branch's research notes for Zack to read; it is committed nowhere until he accepts it.
+Smart-home ADR 0055, accepted on 2026-12-09: a text may pick an answer for, approve, deny
+or stop a Hermes coding session Zack switched on at the Mac, and its own words reach a
+session only where he switched that on too. It amends ADR 0035 for the `/s` commands and
+the sessions he switches on, naming each clause that stops holding, and ADR 0032's third
+bullet with it; the texting assistant's toolsets stay two. As first drafted this section
+said household-assistant ADR 0077 was not amended. It is, by household-assistant ADR 0106,
+accepted the same day: a session switched on for words has a shell, so the partner's texts
+stay unread there by rule and not by the toolset.
 
 ## Calls this draft made that Zack has not ruled on
 
@@ -531,7 +540,8 @@ works for a same-user process, and nothing about answering a prompt.
 
 1. Zack reads this note and either confirms his pick or changes it, and rules on the calls
    above.
-2. The smart-home ADR is accepted before any of the build is merged or goes live.
+2. The smart-home ADR is accepted before any of the build is merged or goes live. Done on
+   2026-12-09, with household-assistant ADR 0106.
 3. The build. It starts on this branch ahead of his reading, by his word above, and nothing
    of it is merged or switched on until steps 1 and 2 are done.
 4. At the Mac: the live trial of the unproven lines, then questions by text's own first run,
