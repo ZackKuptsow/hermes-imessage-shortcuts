@@ -1,9 +1,10 @@
 # Each household command runs at most once: the forward's key, and what Zack is told
 
 - Date: 2026-12-04
-- Status: draft, for Zack's approval. Three of its choices are his, settled on 2026-11-18;
-  the key on each path and the words after an unknown outcome wait on him, marked PENDING
-  ZACK under "Zack's choice".
+- Status: approved, 2026-12-09. Three of its choices are Zack's of 2026-11-18; the key on
+  each path, the words after an unknown outcome and the calls this draft made are his of
+  2026-12-09, recorded under "Zack's choice". On the tool path he picked a key field over
+  this draft's recommendation; "The key on each path" keeps the weighing as it stood.
 - Sources: Issue #39 and its comment of 2026-11-18; Issue #32 and its draft build, PR #41;
   PR #38; this repository at f273442; household-assistant at 215cbf6, whose `src/`, ADRs
   0077 and 0088 and `docs/runbooks/imessage-channel-deploy.md` match its origin/main at
@@ -207,7 +208,7 @@ which choice 3 makes one command. A key not bound to the words needs the functio
 the words as well, or a retry with corrected words is dropped; bound to them, it is (a) with
 the key in `sent_at`'s place.
 
-Each path, with its recommendation (all three PENDING ZACK):
+Each path, with this draft's recommendation and Zack's pick of 2026-12-09:
 
 - **The routed fixed phrase: (a), as built.** Nothing changes for its key.
 - **The model's `household_forward`: (a), from the message Issue #32 holds for the turn.**
@@ -223,6 +224,16 @@ Each path, with its recommendation (all three PENDING ZACK):
   merges or as a follow-up that waits on it. PR #41's latest-only rule keeps this sound: a
   call in a turn another text followed posts nothing, so it can never carry the other text's
   key.
+
+  Zack's pick, 2026-12-09: (b), a key field in household-assistant ADR 0077's contract,
+  holding a key derived from the message: the hash of `sender`, `sent_at` and the words of
+  the text PR #41 holds for the turn, so the same text yields the same key on every call and
+  after a restart. The routed phrase and the script keep (a), so the function keeps two
+  recipes for one key: the field when a post carries it, its own hash otherwise. The key
+  brute-forces to the sender's phone number like the function's own id, so it goes only
+  where that id already goes: the request and the seen-message item, never a log, commit or
+  ticket. Beside it the post carries the held message's own `sent_at` (his pick 9), not the
+  clock at the call.
 - **`bin/household-forward`: (a), the first run's moment.** A plain run stamps its own
   moment and is a new command (choice 1). A retry option, `--retry-at <moment>` (name
   proposed), posts the first run's moment again with the same words. The script prints that
@@ -305,14 +316,14 @@ The two options:
   have been done" invites the resend. On the tool path it is the summary the model relays.
   The script prints it above the retry line.
 
-The recommendation, PENDING ZACK: the second. Zack's own resend is the one repeat no key can
-catch, since a new text is a new command by his choice 3, so the words he reads are its only
-guard. ADR 0088 chose "may" over "not done" for the function's own line for the same reason:
-"A person would set it again, and it would be sent twice" (its Alternatives considered). The
-cost is a check before a resend, and the `URLError` row keeps "Could not reach" so that a
-function never reached reads as not run. The limit: on the tool path the 9B model words its
-own reply from the summary and can drop the "check"; with the tool path keyed on the
-message, a second call it makes is at least a duplicate.
+The recommendation, which Zack picked on 2026-12-09: the second. Zack's own resend is the
+one repeat no key can catch, since a new text is a new command by his choice 3, so the words
+he reads are its only guard. ADR 0088 chose "may" over "not done" for the function's own
+line for the same reason: "A person would set it again, and it would be sent twice" (its
+Alternatives considered). The cost is a check before a resend, and the `URLError` row keeps
+"Could not reach" so that a function never reached reads as not run. The limit: on the tool
+path the 9B model words its own reply from the summary and can drop the "check"; with the
+tool path keyed on the message, a second call it makes is at least a duplicate.
 
 Not weighed further: the plugin retrying by itself with the same key after an unknown
 outcome. The key would make it safe from a second run, but the issue's Assumption rules out
@@ -348,24 +359,27 @@ decision in these words, replacing the open question it names:
 > Decision (2026-11-18, Zack): yes. The same words in the same second are one command, on
 > every path.
 
-Still waiting on him, each with this note's recommendation:
+Decided by Zack on 2026-12-09, in answer to this draft's questions (his picks among the
+options offered):
 
-- PENDING ZACK (the routed fixed phrase's key): recommended (a), the message's own `sent_at`
-  under the function's existing hash, as built. The alternative is (b), a key field in
-  household-assistant ADR 0077's contract.
-- PENDING ZACK (the model's `household_forward` key): recommended (a), the `sent_at` and
-  words of the message Issue #32 holds for the turn, added to #32's build (draft PR #41)
-  before it merges. The alternatives are the same key as a follow-up that waits on PR #41,
-  or (b).
-- PENDING ZACK (`bin/household-forward`'s key): recommended (a), the first run's moment,
-  posted again by `--retry-at`. The alternative is (b): a random key the script prints,
-  which the function reads from a new field.
-- PENDING ZACK (the words after an unknown outcome, on all three paths): recommended the
-  line "The household assistant may have done that, but no answer came back (<cause>). Check
-  before sending it again." for every outcome that may have run. The alternative is PR #38's
-  summaries as they are.
+4. The routed fixed phrase's key: (a), the message's own `sent_at` under the function's
+   existing hash, as it works today, with no contract change.
+5. The model's `household_forward` key: (b), a new key field in household-assistant ADR
+   0077's contract, over this draft's (a). Asked what the field holds, he picked "derived
+   from the message (a hash of sender, sent_at and words), so the same text always yields
+   the same key, even across a restart", over a random key minted once per text.
+6. `bin/household-forward`'s key: (a), a `--retry-at <moment>` option that posts the first
+   run's moment again, the script printing that line, ready to paste, after an unknown
+   outcome.
+7. The words after an unknown outcome, on all three paths: "The household assistant may have
+   done that, but no answer came back (<cause>). Check before sending it again." A request
+   that never left keeps "Could not reach", and a 4xx keeps "refused".
+8. The calls listed next, as drafted: he kept all of them.
+9. The `sent_at` the tool path posts beside the key field: the held message's own, so the
+   post is keyed on the message even before the function reads the new field, and ADR 0077's
+   "`sent_at` is the message's own" holds on that path too; over the moment of the call.
 
-## Calls this draft made that Zack has not ruled on
+## Calls this draft made, kept by Zack on 2026-12-09
 
 - **The duplicate rides on a 204 with a header**,
   `X-Household-Assistant-Outcome: duplicate`, rather than a new status or a body. Whether
@@ -375,8 +389,7 @@ Still waiting on him, each with this note's recommendation:
   run it again." Texted on the routed path; the script exits 0 on it.
 - **A function never reached counts as not run**: `URLError` keeps "Could not reach" and no
   "may have done that".
-- **The routed path's `ROUTED_FAILURE_TEXT` gives way to the same line**, if the line is
-  picked.
+- **The routed path's `ROUTED_FAILURE_TEXT` gives way to the same line.**
 - **The retry option's name**, `--retry-at`, and its line repeating the command as typed,
   shell-quoted (for a command read from standard input, it says to pipe the same text
   again). The command is Zack's own words, already in his shell's history; the answer is
@@ -390,17 +403,19 @@ nothing there is committed.
 
 - **smart-home ADR 0037**: its third Decision bullet, "The routed post carries the message's
   own `sent_at` ... The model's `household_forward` keeps its own clock." (lines 59-61),
-  which (a) on the tool path replaces; and its fourth, "Zack is texted the outcome's fixed
-  summary" (lines 62-65), which the duplicate's line and, if picked, the unknown-outcome
-  line change. The draft, `proposed`: `smart-home-0054-adr-0037-amendment.md`. The number is
-  provisional: 0053 is held by an open branch, and 0054 was the next free across that
-  repository's refs on 2026-12-04.
+  whose second half the tool path's key field replaces; and its fourth, "Zack is texted the
+  outcome's fixed summary" (lines 62-65), which the duplicate's line and the unknown-outcome
+  line change. The draft, `proposed`: `smart-home-0054-adr-0037-amendment.md`. Its number is
+  provisional and is checked again before it is filed: smart-home has merged ADR 0055 since
+  2026-12-04.
 - **household-assistant ADR 0077**: the forward's contract (lines 74-80) gains the answer to
-  a duplicate, which changes what `Outcome.DUPLICATE` returns (choice 2). Under (b) on any
-  path it gains the key field too; under (a), its "`sent_at` is the message's own" (line 78)
-  holds, and for the script, which has no message, reads as the moment of the first attempt.
-  The draft, `proposed`: `household-assistant-0105-adr-0077-amendment.md`, its number
-  provisional the same way (0104 is the highest across that repository's refs).
+  a duplicate, which changes what `Outcome.DUPLICATE` returns (choice 2), and an optional
+  key field that the plugin's tool path fills with the message's hash (choice 5). Its
+  "`sent_at` is the message's own" (line 78) holds for the routed phrase and, by pick 9, the
+  tool path, and for the script, which has no message, reads as the moment of the first
+  attempt. The draft, `proposed`: `household-assistant-0107-adr-0077-amendment.md`,
+  renumbered from 0105 on 2026-12-09 because household-assistant merged its 0105 and 0106
+  since; its number is checked again before it is filed.
 - **Not amended**: household-assistant ADR 0088, the function's own failure line, whose
   "may" already avoids a false "not done" and which the partner reads too; smart-home ADRs
   0035 and 0036, since the two toolsets and the secret's readers do not change.
@@ -414,14 +429,14 @@ nothing there is committed.
 1. The two drafts go to their repositories as `proposed`, each in its own pull request,
    numbers checked again first; household-assistant's first, since the plugin's reading of
    the header follows it.
-2. The build tickets, drafted only after the approval (Issue #39, Done when): a
-   project-manager breakdown under `.claude/pm/`, with household-assistant's side as a
-   planning ticket by its `docs/planning/TEMPLATE.md`, none filed. The order this draft
-   would propose: the function's duplicate answer, then the plugin's reading of it with the
-   new words, then the tool path's key with #32, then the script's retry option. Either side
-   can land first without breaking the other, since a 204 without the header reads as today.
-   The plugin's builds touch `household.py` beside Issues #25 and #34 (draft PRs #43 and
-   #42).
+2. The build tickets, drafted after the approval (Issue #39, Done when): a project-manager
+   breakdown under `.claude/pm/`, with household-assistant's side as a planning ticket by
+   its `docs/planning/TEMPLATE.md`, none filed. The order: the function's duplicate answer
+   and the optional key field (household-assistant), then the plugin's reading of the
+   duplicate with the new words on all three paths, then the tool path's key field on top of
+   PR #41's held text, then the script's `--retry-at`. Either side can land first without
+   breaking the other, since a 204 without the header reads as today and a post without the
+   field is keyed as today. Issues #25 and #34, which touched `household.py`, have merged.
 3. Live on the Mac after Zack's pull, `setup.sh` and restart, and the function's deploy for
    its side, whose replay check in the runbook ("first: 200, second: 204") then reads the
    header too.
