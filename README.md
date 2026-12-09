@@ -209,12 +209,17 @@ the Mac, and a text can still deny it. A text picks only from the choices the se
 the choice's own words are read from the session, never taken from the text, and a question
 that offered none waits at the Mac. Only a session switched on with `/text on words`, typed at
 the Mac, also takes an answer in words, such as `/s 3 use main`; no text can change which.
-`/text off` switches it off, and a session never switched on keeps everything above: its
-question is texted after the delay, and a reply by text never reaches it. It has not yet run end
-to end: its gateway client has read and answered throwaway sessions' questions from a script,
-once with a word and once with a pick, with Zack at the Mac. No approval has been answered.
+Each reply comes after the action and says only what the session confirmed: `Done:` lines only
+when Hermes took the action and the session agreed (`Done: approved once.` means the approval
+was taken, not that the command ran), and otherwise a line saying what was sent, retried or
+unsure. `/text off` switches it off, and a session never switched on keeps everything above: its
+question is texted after the delay, and a reply by text never reaches it. It ran end to end on
+Zack's Mac on 2026-12-09, before the replies were made to wait on a confirmation: a pick, an
+answer in words, a denied approval and a stop each reached a real session from his phone. No
+approval has been approved by text, and the confirmation of a reply has run only against
+stand-ins.
 [docs/session-commands.md](docs/session-commands.md) has the commands, the replies `/text`
-gives, what a text cannot do, and what is not proven.
+gives, what each reply to a `/s` text confirms, what a text cannot do, and what is not proven.
 
 ### What is not here
 

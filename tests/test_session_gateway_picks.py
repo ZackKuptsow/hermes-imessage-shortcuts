@@ -27,7 +27,7 @@ from test_session_gateway_client import (
 
 client_module = plugin_module("gateway_session_client")
 
-DONE = client_module.Outcome.DONE
+TAKEN = client_module.Outcome.TAKEN
 NOT_OPEN = client_module.Outcome.NOT_OPEN
 OFFERED = ["main (Recommended)", "staging"]
 
@@ -47,7 +47,7 @@ class PickPendingChoiceTest(unittest.TestCase):
         for choice, sent in ((1, "main (Recommended)"), (2, "staging")):
             with self.subTest(choice=choice):
                 gateway = FakeGateway([clarify(choices=OFFERED)])
-                self.assertEqual(self.pick(gateway, choice).outcome, DONE)
+                self.assertEqual(self.pick(gateway, choice).outcome, TAKEN)
                 self.assertEqual(gateway.calls, [
                     ("session.resume", {"session_id": SESSION_ID, "omit_messages": True}),
                     ("clarify.respond", {"session_id": SESSION_ID, "execution_generation": GENERATION,
@@ -55,7 +55,7 @@ class PickPendingChoiceTest(unittest.TestCase):
 
     def test_a_multi_select_pick_sends_the_one_choice_as_a_json_array(self):
         gateway = FakeGateway([multi(clarify(choices=["lint", "tests", "café"]))])
-        self.assertEqual(self.pick(gateway, 3, count=3).outcome, DONE)
+        self.assertEqual(self.pick(gateway, 3, count=3).outcome, TAKEN)
         self.assertEqual(gateway.calls[-1][1]["answer"], '["café"]')
 
     def test_a_pick_out_of_range_or_after_the_choices_changed_sends_nothing(self):
@@ -74,9 +74,9 @@ class PickPendingChoiceTest(unittest.TestCase):
                 self.assertEqual(self.pick(gateway, choice, count).outcome, NOT_OPEN)
                 self.assertEqual(gateway.methods(), ["session.resume"])
 
-    def test_a_pick_the_gateway_settled_first_reads_as_not_open(self):
+    def test_a_pick_the_gateway_settled_first_is_refused(self):
         gateway = FakeGateway([clarify(choices=OFFERED)], respond_status="already_resolved")
-        self.assertEqual(self.pick(gateway, 1).outcome, NOT_OPEN)
+        self.assertEqual(self.pick(gateway, 1).outcome, client_module.Outcome.REFUSED)
 
 
 class PickBatchChoiceTest(unittest.TestCase):
@@ -89,7 +89,7 @@ class PickBatchChoiceTest(unittest.TestCase):
     def test_a_pick_locks_the_snapshots_kth_choice_string_on_the_recorded_request_and_qid(self):
         gateway = FakeGateway([], open_requests=[clarify_request(BATCH_ID, ("Which file?", []),
                                                                  ("Which branch?", OFFERED))])
-        self.assertEqual(self.pick(gateway, 2, question_id="q1").outcome, DONE)
+        self.assertEqual(self.pick(gateway, 2, question_id="q1").outcome, TAKEN)
         self.assertEqual(gateway.calls, [
             ("session.resume", {"session_id": SESSION_ID, "omit_messages": True}),
             ("clarify.lock", {"request_id": BATCH_ID, "question_id": "q1", "answer": "staging"})])
@@ -99,7 +99,7 @@ class PickBatchChoiceTest(unittest.TestCase):
         gateway = FakeGateway([], open_requests=[clarify_request(BATCH_ID, ("Which?", [raw, "drop it"]))])
         (texted,) = gateway.client().read_new_prompt(TARGET, client_module.HERMES_QUESTION_KIND, frozenset()).prompts
         self.assertEqual(texted.choices, ("keep ***", "drop it"))
-        self.assertEqual(self.pick(gateway, 1).outcome, DONE)
+        self.assertEqual(self.pick(gateway, 1).outcome, TAKEN)
         self.assertEqual(gateway.calls[-1], ("clarify.lock", {"request_id": BATCH_ID, "question_id": "q0",
                                                               "answer": raw}))
 
@@ -107,7 +107,7 @@ class PickBatchChoiceTest(unittest.TestCase):
         request = clarify_request(BATCH_ID, ("Which checks?", ["lint", "tests"]))
         request["params"]["questions"][0]["multi_select"] = True
         gateway = FakeGateway([], open_requests=[request])
-        self.assertEqual(self.pick(gateway, 2).outcome, DONE)
+        self.assertEqual(self.pick(gateway, 2).outcome, TAKEN)
         self.assertEqual(json.loads(gateway.calls[-1][1]["answer"]), ["tests"])
 
     def test_a_pick_out_of_range_or_after_the_choices_changed_locks_nothing(self):
@@ -125,10 +125,10 @@ class PickBatchChoiceTest(unittest.TestCase):
                 self.assertEqual(self.pick(gateway, choice, count).outcome, NOT_OPEN)
                 self.assertEqual(gateway.methods(), ["session.resume"])
 
-    def test_an_expired_lock_reads_as_not_open(self):
+    def test_an_expired_lock_is_refused(self):
         gateway = FakeGateway([], open_requests=[clarify_request()])
         gateway.answers["clarify.lock"] = {"status": "expired"}
-        self.assertEqual(self.pick(gateway, 1).outcome, NOT_OPEN)
+        self.assertEqual(self.pick(gateway, 1).outcome, client_module.Outcome.REFUSED)
 
 
 class ReadMultiSelectTest(unittest.TestCase):

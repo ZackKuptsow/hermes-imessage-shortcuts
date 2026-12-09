@@ -14,7 +14,9 @@ A caller such as an n8n relay can then alarm on a sender drop and let a safe ret
 
 With session control on ([session-commands.md](session-commands.md)), a text whose first
 token is `/s` is answered `202` like any text taken, after the same checks, and goes to the
-plugin's session handler instead of the gateway; its one line back is texted to the sender.
+plugin's session handler instead of the gateway; its one line back is texted to the sender after
+the action and its confirmation, and says no more than the session confirmed
+([session-commands.md](session-commands.md#what-each-reply-confirms)).
 
 ## Sending a text without the model
 
@@ -77,11 +79,22 @@ alone, as the question route does.
 words too). A `session_on` without it is `choices`. A `session_on` for a session already on
 takes the new mode, label and profile and keeps its number and its open prompts.
 
+`prompt_closed` may carry `outcome`, the session's own word for how the prompt's wait ended:
+Hermes's `on_human_input_resolved` outcome (`once`, `deny`, `submitted`, `timeout`, `timed_out`,
+`cancelled` and the rest), which the asking plugin posts as a word of 1 to 40 lowercase letters
+and underscores, and as `unknown` when Hermes gave anything else. A `prompt_closed` without it
+is taken as before. The listener keeps the word for the prompt, at most 64 at a time with the
+oldest dropped first, so a reply that has just answered that prompt can read how its wait ended
+([session-commands.md](session-commands.md#what-each-reply-confirms)). The word alone never
+makes a reply say an action happened: Hermes's own answer to the reply's action call is needed
+beside it.
+
 The same checks come first (`403` off the loopback address, `503` while the platform is not
 serving, `401` without the question secret), then `400` for a body that is not one of the four
 events: an unknown `event` or `kind`, a field missing or not a string, an empty id or profile,
 a prompt whose text holds no words, a `session_on` whose `answers` is there and is not exactly
-`choices` or `words` (the board is then left as it was), or any field holding a NUL or a lone
+`choices` or `words`, a `prompt_closed` whose `outcome` is there and is not such a word (the
+board is then left as it was, and the word is not kept), or any field holding a NUL or a lone
 surrogate. Then:
 
 - `202`: taken. For `prompt_opened` it also means the prompt's text went out, to the first
@@ -106,4 +119,5 @@ surrogate. Then:
   opens it under new numbers.
 
 Nothing of an event is logged but its kind (and for a `424`, one fixed word or an error's
-type on why), and no answer carries a question, a command, a label, an id or a handle.
+type on why), and no answer carries a question, a command, a label, an id, a handle or an
+outcome.

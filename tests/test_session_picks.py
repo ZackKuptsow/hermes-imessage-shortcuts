@@ -11,18 +11,20 @@ import asyncio
 import unittest
 from types import SimpleNamespace
 
+from session_stand_ins import FAST, PROMPT_GONE
 from support import plugin_module
 
 client_module = plugin_module("gateway_session_client")
 session_board = plugin_module("session_board")
 session_control = plugin_module("session_control")
+session_reports = plugin_module("session_reports")
 session_text = plugin_module("session_text")
 
 APPROVAL = session_board.PromptKind.APPROVAL
 QUESTION = session_board.PromptKind.QUESTION
 CHOICES = session_board.AnswerMode.CHOICES
 WORDS = session_board.AnswerMode.WORDS
-DONE = client_module.ActionResult(client_module.Outcome.DONE)
+TAKEN = client_module.ActionResult(client_module.Outcome.TAKEN, answer="resolved")
 NOT_OPEN = client_module.ActionResult(client_module.Outcome.NOT_OPEN)
 ON_THE_MAC = client_module.SessionTarget(profile="default", session_id="local-one")
 # Texts a phone in someone else's hands might send to a waiting question.
@@ -33,7 +35,7 @@ WORDS_A_TEXT_MIGHT_CARRY = ("use main instead", "yes", "no", "run make deploy", 
 class RecordingAct:
     """Stands in for the gateway client: records each (target, action), answers with *result*."""
 
-    def __init__(self, result=DONE):
+    def __init__(self, result=TAKEN):
         self.calls: list[tuple[object, object]] = []
         self.result = result
 
@@ -61,7 +63,10 @@ class PickTest(unittest.TestCase):
                                       choices=choices)
 
     def answer(self, text: str):
-        return asyncio.run(session_control.answer_session_text(text, self.board, self.act))
+        # The look after an action finds the prompt gone: the session agrees whatever Hermes took.
+        calls = session_control.session_confirm.SessionCalls(act=self.act, look=lambda target: PROMPT_GONE)
+        return asyncio.run(session_control.answer_session_text(text, self.board, calls,
+                                                               session_reports.PromptReports(), timing=FAST))
 
     # --- a session switched on with /text on: choices only -----------------------------------
 

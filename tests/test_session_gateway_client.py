@@ -59,19 +59,20 @@ class FakeRpcError(ValueError):
 class FakeGateway:
     """Stands in for discovery and the gateway client: records every request, answers as scripted."""
 
-    def __init__(self, prompts: list[dict] | None = None, respond_status: str = "resolved",
-                 open_requests: list[dict] | None = None):
+    def __init__(self, prompts: list[dict] | None = None, respond_status: object = "resolved",
+                 open_requests: list[dict] | None = None, running: object = True):
         self.calls: list[tuple[str, dict]] = []
         self.connected_to: list[object] = []
         self.found_for: list[str] = []
         self.answers = {
-            "session.resume": {"session_id": SESSION_ID, "execution_generation": GENERATION + 1,
+            "session.resume": {"session_id": SESSION_ID, "execution_generation": GENERATION + 1, "running": running,
                                "prompts": prompts if prompts is not None else [], "messages": [],
                                "open_requests": open_requests if open_requests is not None else []},
             "clarify.respond": {"status": respond_status, "prompt_id": "x"},
             "clarify.lock": {"status": "ok", "remaining": []},
             "approval.respond": {"status": respond_status, "prompt_id": "x"},
-            "session.interrupt": {"execution_state": "idle"},
+            # The gateway's session.interrupt answers with the session's handle (`asdict(SessionHandle)`).
+            "session.interrupt": {"execution_generation": GENERATION + 1, "execution_state": "running"},
         }
         self.raise_on: dict[str, Exception] = {}
         self.find_raises: Exception | None = None
@@ -80,6 +81,8 @@ class FakeGateway:
         # answer: a prompt the gateway records only after the event arrived.
         self.prompts_in_turn: list[list[dict]] = []
         self.requests_in_turn: list[list[dict]] = []
+        # Other fields the attaches show in turn (running, generation, pending), over the standing answer.
+        self.resume_changes_in_turn: list[dict] = []
         self.on_resume = None
 
     def find_endpoint(self, profile: str) -> object:
@@ -107,15 +110,19 @@ class FakeGateway:
                 answer["prompts"] = self.prompts_in_turn.pop(0)
             if self.requests_in_turn:
                 answer["open_requests"] = self.requests_in_turn.pop(0)
+            if self.resume_changes_in_turn:
+                answer.update(self.resume_changes_in_turn.pop(0))
             return answer
         return self.answers[method]
 
     def methods(self) -> list[str]:
         return [method for method, _ in self.calls]
 
-    def client(self, prompt_wait_delays: tuple[float, ...] = (), redact=stand_in_redaction):
+    def client(self, prompt_wait_delays: tuple[float, ...] = (), redact=stand_in_redaction,
+               stop_wait_delays: tuple[float, ...] = ()):
         return client_module.GatewaySessionClient(find_endpoint=self.find_endpoint, connect=self.connect,
-                                                  prompt_wait_delays=prompt_wait_delays, redact=redact)
+                                                  prompt_wait_delays=prompt_wait_delays, redact=redact,
+                                                  stop_wait_delays=stop_wait_delays)
 
 
 class ActTest(unittest.TestCase):
@@ -127,7 +134,7 @@ class ActTest(unittest.TestCase):
     def test_an_answer_attaches_then_answers_the_recorded_question_with_its_ids(self):
         gateway = FakeGateway([approval(), clarify("clarify-7", generation=3)])
         result = self.act(gateway, client_module.AnswerQuestion(prompt_id="clarify-7", words=ANSWER))
-        self.assertEqual(result.outcome, client_module.Outcome.DONE)
+        self.assertEqual(result.outcome, client_module.Outcome.TAKEN)
         self.assertEqual(gateway.found_for, [PROFILE])
         self.assertEqual(gateway.connected_to, [ENDPOINT])
         self.assertEqual(gateway.calls, [
@@ -141,7 +148,7 @@ class ActTest(unittest.TestCase):
             with self.subTest(approve=approve):
                 gateway = FakeGateway([clarify(), approval("approval-9", generation=2)])
                 result = self.act(gateway, client_module.AnswerApproval(prompt_id="approval-9", approve=approve))
-                self.assertEqual(result.outcome, client_module.Outcome.DONE)
+                self.assertEqual(result.outcome, client_module.Outcome.TAKEN)
                 self.assertEqual(gateway.calls[1], ("approval.respond", {
                     "session_id": SESSION_ID, "execution_generation": 2, "prompt_id": "approval-9", "choice": choice}))
                 self.assertEqual(len(gateway.calls), 2)
@@ -149,7 +156,7 @@ class ActTest(unittest.TestCase):
     def test_stop_attaches_then_interrupts_the_current_turn(self):
         gateway = FakeGateway([clarify()])
         result = self.act(gateway, client_module.StopTurn())
-        self.assertEqual(result.outcome, client_module.Outcome.DONE)
+        self.assertEqual(result.outcome, client_module.Outcome.TAKEN)
         self.assertEqual(gateway.calls, [
             ("session.resume", {"session_id": SESSION_ID, "omit_messages": True}),
             ("session.interrupt", {"session_id": SESSION_ID, "execution_generation": GENERATION + 1}),
@@ -167,7 +174,7 @@ class ActTest(unittest.TestCase):
         for label, (prompts, action, method) in cases.items():
             with self.subTest(label):
                 gateway = FakeGateway(prompts)
-                self.assertEqual(self.act(gateway, action).outcome, client_module.Outcome.DONE)
+                self.assertEqual(self.act(gateway, action).outcome, client_module.Outcome.TAKEN)
                 self.assertEqual(gateway.methods(), ["session.resume", method])
                 self.assertEqual((gateway.calls[1][1]["prompt_id"], gateway.calls[1][1]["execution_generation"]),
                                  (action.prompt_id, GENERATION))
@@ -199,10 +206,10 @@ class ActTest(unittest.TestCase):
                                  client_module.Outcome.NOT_OPEN)
                 self.assertEqual(gateway.methods(), ["session.resume"])
 
-    def test_a_prompt_settled_before_the_answer_landed_reads_as_not_open(self):
+    def test_a_prompt_settled_before_the_answer_landed_is_refused(self):
         gateway = FakeGateway([clarify()], respond_status="already_resolved")
-        self.assertEqual(self.act(gateway, client_module.AnswerQuestion(prompt_id="clarify-1", words=ANSWER)).outcome,
-                         client_module.Outcome.NOT_OPEN)
+        self.assertEqual(self.act(gateway, client_module.AnswerQuestion(prompt_id="clarify-1", words=ANSWER)),
+                         client_module.ActionResult(client_module.Outcome.REFUSED, answer="already_resolved"))
 
     # --- failures ------------------------------------------------------------------------
 
@@ -216,12 +223,14 @@ class ActTest(unittest.TestCase):
                 self.assertEqual(gateway.connected_to, [])
 
     def test_a_refused_or_lost_connection_fails_and_says_why_in_a_bounded_word(self):
-        for method in ("session.resume", "clarify.respond"):
+        # Before the answer went out nothing reached the session; after it, the answer may have landed.
+        for method, outcome in (("session.resume", client_module.Outcome.FAILED),
+                                ("clarify.respond", client_module.Outcome.UNKNOWN)):
             with self.subTest(method=method):
                 gateway = FakeGateway([clarify()])
                 gateway.raise_on[method] = FakeRpcError("permission_denied")
                 result = self.act(gateway, client_module.AnswerQuestion(prompt_id="clarify-1", words=ANSWER))
-                self.assertEqual(result.outcome, client_module.Outcome.FAILED)
+                self.assertEqual(result.outcome, outcome)
                 self.assertEqual(result.reason, "FakeRpcError: permission_denied")
         gateway = FakeGateway([clarify()])
         gateway.connect_raises = OSError(f"{SESSION_ID} {ANSWER}")
@@ -245,7 +254,7 @@ class ActTest(unittest.TestCase):
         async def from_a_loop():
             return await asyncio.to_thread(FakeGateway([clarify()]).client().act, TARGET,
                                            client_module.AnswerQuestion(prompt_id="clarify-1", words=ANSWER))
-        self.assertEqual(asyncio.run(from_a_loop()).outcome, client_module.Outcome.DONE)
+        self.assertEqual(asyncio.run(from_a_loop()).outcome, client_module.Outcome.TAKEN)
 
 
 class ReadNewPromptTest(unittest.TestCase):
@@ -451,16 +460,18 @@ class LockAnswerTest(unittest.TestCase):
     def test_the_answer_attaches_then_locks_the_recorded_question_and_nothing_else(self):
         gateway = FakeGateway([clarify()], open_requests=[clarify_request(BATCH_ID, ("Which branch?", []), ("Which file?", []))])
         gateway.answers["clarify.lock"] = {"status": "ok", "remaining": ["q0"]}
-        self.assertEqual(self.act(gateway, question_id="q1"), client_module.ActionResult(client_module.Outcome.DONE))
+        self.assertEqual(self.act(gateway, question_id="q1"),
+                         client_module.ActionResult(client_module.Outcome.TAKEN, answer="ok", remaining=("q0",)))
         self.assertEqual(gateway.calls, [
             ("session.resume", {"session_id": SESSION_ID, "omit_messages": True}),
             ("clarify.lock", {"request_id": BATCH_ID, "question_id": "q1", "answer": ANSWER}),
+            ("session.resume", {"session_id": SESSION_ID, "omit_messages": True}),  # the fresh look at what was saved
         ])
 
-    def test_an_expired_lock_reads_as_not_open(self):
+    def test_an_expired_lock_is_refused(self):
         gateway = FakeGateway([], open_requests=[clarify_request()])
         gateway.answers["clarify.lock"] = {"status": "expired"}
-        self.assertEqual(self.act(gateway).outcome, client_module.Outcome.NOT_OPEN)
+        self.assertEqual(self.act(gateway).outcome, client_module.Outcome.REFUSED)
         self.assertEqual(gateway.methods(), ["session.resume", "clarify.lock"])
 
     def test_with_the_recorded_request_or_question_no_longer_listed_nothing_is_locked(self):
@@ -484,10 +495,10 @@ class LockAnswerTest(unittest.TestCase):
         self.assertEqual(self.act(gateway).outcome, client_module.Outcome.NOT_OPEN)
         self.assertEqual(gateway.methods(), ["session.resume"])
 
-    def test_a_refused_lock_fails_with_its_bounded_word(self):
+    def test_a_lock_refused_with_an_error_leaves_the_state_unknown_with_its_bounded_word(self):
         gateway = FakeGateway([], open_requests=[clarify_request()])
         gateway.raise_on["clarify.lock"] = FakeRpcError("invalid_params")
-        self.assertEqual(self.act(gateway), client_module.ActionResult(client_module.Outcome.FAILED,
+        self.assertEqual(self.act(gateway), client_module.ActionResult(client_module.Outcome.UNKNOWN,
                                                                        "FakeRpcError: invalid_params"))
 
 

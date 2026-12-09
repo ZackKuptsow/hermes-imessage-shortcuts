@@ -88,8 +88,10 @@ from . import (
     inbound,
     question_text,
     session_board,
+    session_confirm,
     session_control,
     session_grammar,
+    session_reports,
     session_text,
 )
 
@@ -115,6 +117,10 @@ PLATFORM_NAME = "imessage_shortcuts"
 # nothing was texted and nothing went on the board (docs/http-api.md, "Session events").
 PROMPT_NOT_READ_STATUS = 424
 QUESTION_PATH = "/imessage/question"
+# A session command's reply is sent again only while imsg reports it never started: at most
+# three sends, a second apart (`_send_session_reply`).
+REPLY_RETRY_PAUSE_SECONDS = 1.0
+REPLY_SEND_ATTEMPTS = 3
 ROUTED_FAILURE_TEXT = "Something went wrong reaching the household assistant, so that may not have been done."
 SEND_PATH = "/imessage/send"
 SESSION_PATH = "/imessage/session"
@@ -455,20 +461,45 @@ class ImessageShortcutsAdapter(BasePlatformAdapter):
         task.add_done_callback(self._background_tasks.discard)
 
     async def _answer_session_command(self, settings: StartupSettings, sender: str, text: str) -> None:
-        """Carry out a session command and text the sender its one line back.
+        """Carry out a session command and text the sender its one line back, composed from what was confirmed.
 
-        The log gets the outcome's word alone; an unexpected failure gets its type and the
-        gateway's fixed line, so nothing awaiting this task loses the reply silently.
+        The log gets the outcome's word alone. An unexpected failure gets its type, and the line
+        saying the command may or may not have reached the session: it can come after the
+        action call went out, so it never says nothing was done.
         """
+        calls = session_confirm.SessionCalls(act=gateway_session_client.act_on_session,
+                                             look=gateway_session_client.look_at_session)
         try:
-            reply = await session_control.answer_session_text(text, session_board.BOARD,
-                                                              gateway_session_client.act_on_session)
+            reply = await session_control.answer_session_text(text, session_board.BOARD, calls,
+                                                              session_reports.REPORTS)
         except Exception as error:  # noqa: BLE001 -- nothing awaits this task, so a raise would lose the reply
             logger.error(f"{LOG_PREFIX} a session command failed: {type(error).__name__}")
-            await self._send_text(settings, sender, session_text.GATEWAY_FAILED_TEXT)
+            await self._send_session_reply(settings, sender, session_text.UNSURE_TEXT, "unsure")
             return
         logger.info(f"{LOG_PREFIX} answered a session command: {reply.outcome}")
-        await self._send_text(settings, sender, reply.text)
+        await self._send_session_reply(settings, sender, reply.text, reply.outcome)
+
+    async def _send_session_reply(self, settings: StartupSettings, sender: str, text: str, outcome: str) -> None:
+        """Send a session command's one reply, trying again only while imsg reports it never started.
+
+        At most REPLY_SEND_ATTEMPTS sends, REPLY_RETRY_PAUSE_SECONDS apart. A send that may have
+        gone out (imsg timed out or reported another failure, or a chunk of the reply already
+        went) is not repeated: that could text the line twice. A failure is logged by the reply's
+        outcome word and the number of sends.
+        """
+        attempts = 0
+        while attempts < REPLY_SEND_ATTEMPTS:
+            if attempts:
+                await asyncio.sleep(REPLY_RETRY_PAUSE_SECONDS)
+            attempts += 1
+            sent = await self._send_text(settings, sender, text)
+            if sent.result.success:
+                return
+            progress = sent.result.raw_response
+            partly_sent = isinstance(progress, dict) and bool(progress.get(PARTIAL_OVERFLOW_KEY))
+            if sent.refusal is not None or sent.disposition != imsg.DISPOSITION_NOT_STARTED or partly_sent:
+                break
+        logger.error(f"{LOG_PREFIX} a session reply was not sent ({outcome}) after {attempts} attempt(s)")
 
     async def _route_fixed_phrase(self, settings: StartupSettings, posted: inbound.PostedMessage, sender: str,
                                   event: MessageEvent) -> None:
@@ -605,6 +636,8 @@ class ImessageShortcutsAdapter(BasePlatformAdapter):
                 board.switch_off(event.session_id)
             else:
                 board.close_prompt(event.session_id, event.request_id)
+                if event.outcome:
+                    session_reports.REPORTS.record(event.session_id, event.request_id, event.outcome)
         except session_board.SessionNotOnError:
             return dropped_response(DropReason.SESSION)
         except session_board.DuplicatePromptError:
@@ -612,7 +645,10 @@ class ImessageShortcutsAdapter(BasePlatformAdapter):
         except session_board.BoardFullError as error:
             logger.warning(f"{LOG_PREFIX} refused a session event: {error}")
             return web.Response(status=409)
-        logger.info(f"{LOG_PREFIX} took a session event: {inbound.session_event_name(event)}")
+        named = inbound.session_event_name(event)
+        if isinstance(event, inbound.PromptClosed) and event.outcome:
+            named = f"{named} ({event.outcome})"  # a bounded word (inbound.OUTCOME_PATTERN), never the prompt's
+        logger.info(f"{LOG_PREFIX} took a session event: {named}")
         return web.Response(status=202)
 
     @staticmethod

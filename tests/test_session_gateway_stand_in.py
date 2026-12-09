@@ -60,11 +60,13 @@ class StandInGateway:
         self.profile_ids = profile_ids
         self.answers: dict[str, dict] = {
             "session.resume": {"session_id": SESSION_ID, "execution_generation": 3, "prompts": prompts,
-                               "messages": []},
+                               "messages": [], "running": True,
+                               "pending": [{"admission_id": "admission-1", "status": "started", "text": "x"}]},
             "clarify.respond": {"status": "resolved", "prompt_id": "clarify-1"},
             "clarify.lock": {},  # answered by `lock`, from the open requests
             "approval.respond": {"status": "resolved", "prompt_id": "approval-1"},
-            "session.interrupt": {"execution_state": "idle"},
+            # `asdict(SessionHandle)`, as the gateway's `interrupt` answers (`gateway/session_controls.py`).
+            "session.interrupt": {"execution_generation": 3, "execution_state": "running"},
         }
         self.refusals: dict[str, str] = {}
         # Prompt lists the attaches show in turn, before the standing ones: a prompt recorded late.
@@ -178,6 +180,10 @@ class StandInGateway:
                     reply["result"] = self.lock(params, attached)
                 except ValueError as error:
                     reply["error"] = {"code": 4002, "message": str(error)}
+            elif method == "session.interrupt":
+                # The turn unwinds: the next attach shows the session no longer running it.
+                reply["result"] = self.answers[method]
+                self.answers["session.resume"] = {**self.answers["session.resume"], "running": False, "pending": []}
             elif method == "approval.respond" and not self.offers(params):
                 # `PendingControls.respond`: a choice the prompt's own choices do not list is refused.
                 reply["error"] = {"code": 4002, "message": "invalid_params"}
@@ -212,7 +218,8 @@ class StandInGatewayTest(unittest.IsolatedAsyncioTestCase):
         self.default_profile_id = f"profile-id-of-{self.root.name}"
         self.profile_ids = {self.root: self.default_profile_id, self.texting_home: "profile-id-of-imessage"}
         self.client = client_module.GatewaySessionClient(find_endpoint=self.find_endpoint,
-                                                         prompt_wait_delays=(0, 0, 0), redact=str.strip)
+                                                         prompt_wait_delays=(0, 0, 0), redact=str.strip,
+                                                         stop_wait_delays=(0, 0))
         # Anything here that would derive a real profile home, or start a gateway, fails loudly instead.
         for target in ("hermes_cli.profiles.get_profile_dir", "hermes_cli.gateway_runtime.ensure_gateway_runtime"):
             refused = mock.patch(target, side_effect=AssertionError(f"{target} must not run in this suite"))
@@ -246,7 +253,7 @@ class StandInGatewayTest(unittest.IsolatedAsyncioTestCase):
     async def test_an_answer_reaches_the_session_through_hermess_own_client(self):
         gateway = await self.start_gateway([approval_prompt(), clarify_prompt()])
         result = await self.act(client_module.AnswerQuestion(prompt_id="clarify-1", words=ANSWER))
-        self.assertEqual(result, client_module.ActionResult(client_module.Outcome.DONE))
+        self.assertEqual(result, client_module.ActionResult(client_module.Outcome.TAKEN, answer="resolved"))
         self.assertEqual(gateway.requests, [
             ("session.resume", {"session_id": SESSION_ID, "omit_messages": True}),
             ("clarify.respond", {"session_id": SESSION_ID, "execution_generation": 2, "prompt_id": "clarify-1",
@@ -266,7 +273,7 @@ class StandInGatewayTest(unittest.IsolatedAsyncioTestCase):
             with self.subTest(approve=approve):
                 gateway = await self.start_gateway([approval_prompt()])
                 result = await self.act(client_module.AnswerApproval(prompt_id="approval-1", approve=approve))
-                self.assertEqual(result.outcome, client_module.Outcome.DONE)
+                self.assertEqual(result.outcome, client_module.Outcome.TAKEN)
                 self.assertEqual(gateway.requests[-1], ("approval.respond", {
                     "session_id": SESSION_ID, "execution_generation": 2, "prompt_id": "approval-1",
                     "choice": choice}))
@@ -282,7 +289,7 @@ class StandInGatewayTest(unittest.IsolatedAsyncioTestCase):
     async def test_no_on_an_approval_the_guard_refused_still_denies_it(self):
         gateway = await self.start_gateway([approval_prompt(("once", "deny"))])
         result = await self.act(client_module.AnswerApproval(prompt_id="approval-1", approve=False))
-        self.assertEqual(result.outcome, client_module.Outcome.DONE)
+        self.assertEqual(result.outcome, client_module.Outcome.TAKEN)
         self.assertEqual(gateway.requests[-1], ("approval.respond", {
             "session_id": SESSION_ID, "execution_generation": 2, "prompt_id": "approval-1", "choice": "deny"}))
 
@@ -296,12 +303,29 @@ class StandInGatewayTest(unittest.IsolatedAsyncioTestCase):
                 await gateway.stop()
                 (self.root / "gateway.sock").unlink(missing_ok=True)
 
-    async def test_stop_interrupts_the_current_turn(self):
+    async def test_stop_interrupts_the_current_turn_and_a_later_attach_shows_it_ended(self):
         gateway = await self.start_gateway([])
         result = await self.act(client_module.StopTurn())
-        self.assertEqual(result.outcome, client_module.Outcome.DONE)
-        self.assertEqual(gateway.requests[-1], ("session.interrupt", {"session_id": SESSION_ID,
-                                                                      "execution_generation": 3}))
+        self.assertEqual((result.outcome, result.answer, result.ended, result.turn),
+                         (client_module.Outcome.TAKEN, "handle", True, ("admission-1",)))
+        self.assertEqual(gateway.requests[1], ("session.interrupt", {"session_id": SESSION_ID,
+                                                                     "execution_generation": 3}))
+        self.assertEqual(gateway.methods(), ["session.resume", "session.interrupt", "session.resume"])
+
+    async def test_stop_sends_no_interrupt_to_a_session_with_no_running_turn(self):
+        gateway = await self.start_gateway([])
+        gateway.answers["session.resume"] = {**gateway.answers["session.resume"], "running": False, "pending": []}
+        result = await self.act(client_module.StopTurn())
+        self.assertEqual(result.outcome, client_module.Outcome.NOTHING_TO_STOP)
+        self.assertEqual(gateway.methods(), ["session.resume"])
+
+    async def test_a_look_attaches_and_sends_nothing_else(self):
+        gateway = await self.start_gateway([clarify_prompt()])
+        target = client_module.SessionTarget(profile="default", session_id=SESSION_ID)
+        look = await asyncio.to_thread(self.client.look, target)
+        self.assertEqual(look, client_module.SessionLook(reached=True, running=True, generation=3,
+                                                         turn=("admission-1",), open_ids=frozenset({"clarify-1"})))
+        self.assertEqual(gateway.methods(), ["session.resume"])
 
     async def test_an_attach_with_no_open_question_sends_nothing_more(self):
         gateway = await self.start_gateway([approval_prompt()])
@@ -340,7 +364,7 @@ class StandInGatewayTest(unittest.IsolatedAsyncioTestCase):
     async def test_the_answer_goes_to_the_recorded_prompt_while_another_of_its_kind_is_open(self):
         gateway = await self.start_gateway([clarify_prompt("clarify-2", "Which file?"), clarify_prompt("clarify-1")])
         result = await self.act(client_module.AnswerQuestion(prompt_id="clarify-1", words=ANSWER))
-        self.assertEqual(result.outcome, client_module.Outcome.DONE)
+        self.assertEqual(result.outcome, client_module.Outcome.TAKEN)
         self.assertEqual(gateway.requests[-1], ("clarify.respond", {
             "session_id": SESSION_ID, "execution_generation": 2, "prompt_id": "clarify-1", "answer": ANSWER}))
 
@@ -367,15 +391,18 @@ class StandInGatewayTest(unittest.IsolatedAsyncioTestCase):
                                                         words="README.md"))
         again = await self.act(client_module.LockAnswer(request_id="srq-0123456789ab", question_id="q1",
                                                         words="NOTES.md"))
-        self.assertEqual((first.outcome, again.outcome), (client_module.Outcome.DONE, client_module.Outcome.DONE))
+        self.assertEqual((first.outcome, again.outcome), (client_module.Outcome.TAKEN, client_module.Outcome.TAKEN))
         self.assertEqual(list(gateway.open), ["srq-0123456789ab"])  # one question still unanswered
         last = await self.act(client_module.LockAnswer(request_id="srq-0123456789ab", question_id="q0", words=ANSWER))
-        self.assertEqual(last.outcome, client_module.Outcome.DONE)
+        self.assertEqual(last.outcome, client_module.Outcome.TAKEN)
         self.assertEqual(gateway.settled, {"srq-0123456789ab": {"answers": {"q1": "NOTES.md", "q0": ANSWER},
                                                                 "outcome": "submitted"}})
         self.assertEqual(gateway.requests[-1], ("clarify.lock", {"request_id": "srq-0123456789ab",
                                                                  "question_id": "q0", "answer": ANSWER}))
-        self.assertEqual(gateway.methods(), ["session.resume", "clarify.lock"] * 3)
+        # A lock that leaves a question unanswered is looked at again; the last lock is not.
+        self.assertEqual(gateway.methods(), ["session.resume", "clarify.lock", "session.resume"] * 2
+                         + ["session.resume", "clarify.lock"])
+        self.assertEqual((first.saved, again.saved, first.remaining), (True, True, ("q0",)))
         late = await self.act(client_module.LockAnswer(request_id="srq-0123456789ab", question_id="q0", words=ANSWER))
         self.assertEqual(late.outcome, client_module.Outcome.NOT_OPEN)
         self.assertEqual(gateway.methods()[-1], "session.resume")
@@ -393,7 +420,7 @@ class StandInGatewayTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await asyncio.to_thread(asyncio.run, lock_without_attaching()), {"status": "expired"})
         self.assertEqual((list(gateway.open), gateway.settled), (["srq-0123456789ab"], {}))
 
-    async def test_a_request_withdrawn_before_the_lock_lands_reads_as_not_open(self):
+    async def test_a_request_withdrawn_before_the_lock_lands_is_refused(self):
         gateway = await self.start_gateway([])
         gateway.ask("srq-0123456789ab", "clarify", batch_questions())
         original = gateway.lock
@@ -403,7 +430,7 @@ class StandInGatewayTest(unittest.IsolatedAsyncioTestCase):
             return original(params, attached)
         gateway.lock = withdrawn_first
         result = await self.act(client_module.LockAnswer(request_id="srq-0123456789ab", question_id="q0", words=ANSWER))
-        self.assertEqual(result.outcome, client_module.Outcome.NOT_OPEN)
+        self.assertEqual((result.outcome, result.answer), (client_module.Outcome.REFUSED, "expired"))
         self.assertEqual(gateway.methods(), ["session.resume", "clarify.lock"])
 
     # --- a pick: the gateway's own choice string, from the same attach ----------------------
@@ -415,7 +442,7 @@ class StandInGatewayTest(unittest.IsolatedAsyncioTestCase):
         gateway.ask("srq-0123456789ab", "clarify", questions)
         result = await self.act(client_module.LockChoice(request_id="srq-0123456789ab", question_id="q0", choice=1,
                                                          choice_count=2))
-        self.assertEqual(result.outcome, client_module.Outcome.DONE)
+        self.assertEqual(result.outcome, client_module.Outcome.TAKEN)
         self.assertEqual(gateway.requests, [
             ("session.resume", {"session_id": SESSION_ID, "omit_messages": True}),
             ("clarify.lock", {"request_id": "srq-0123456789ab", "question_id": "q0", "answer": "main (Recommended)"})])
@@ -425,7 +452,7 @@ class StandInGatewayTest(unittest.IsolatedAsyncioTestCase):
     async def test_a_pick_answers_a_pending_question_with_its_own_choice_string(self):
         gateway = await self.start_gateway([clarify_prompt(choices=["main", "staging"])])
         result = await self.act(client_module.PickChoice(prompt_id="clarify-1", choice=2, choice_count=2))
-        self.assertEqual(result.outcome, client_module.Outcome.DONE)
+        self.assertEqual(result.outcome, client_module.Outcome.TAKEN)
         self.assertEqual(gateway.requests[-1], ("clarify.respond", {
             "session_id": SESSION_ID, "execution_generation": 2, "prompt_id": "clarify-1", "answer": "staging"}))
 
