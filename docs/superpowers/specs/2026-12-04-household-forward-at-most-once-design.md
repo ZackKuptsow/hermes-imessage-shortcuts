@@ -232,7 +232,8 @@ Each path, with this draft's recommendation and Zack's pick of 2026-12-09:
   recipes for one key: the field when a post carries it, its own hash otherwise. The key
   brute-forces to the sender's phone number like the function's own id, so it goes only
   where that id already goes: the request and the seen-message item, never a log, commit or
-  ticket.
+  ticket. Beside it the post carries the held message's own `sent_at` (his pick 9), not the
+  clock at the call.
 - **`bin/household-forward`: (a), the first run's moment.** A plain run stamps its own
   moment and is a new command (choice 1). A retry option, `--retry-at <moment>` (name
   proposed), posts the first run's moment again with the same words. The script prints that
@@ -374,6 +375,9 @@ options offered):
    done that, but no answer came back (<cause>). Check before sending it again." A request
    that never left keeps "Could not reach", and a 4xx keeps "refused".
 8. The calls listed next, as drafted: he kept all of them.
+9. The `sent_at` the tool path posts beside the key field: the held message's own, so the
+   post is keyed on the message even before the function reads the new field, and ADR 0077's
+   "`sent_at` is the message's own" holds on that path too; over the moment of the call.
 
 ## Calls this draft made, kept by Zack on 2026-12-09
 
@@ -407,10 +411,11 @@ nothing there is committed.
 - **household-assistant ADR 0077**: the forward's contract (lines 74-80) gains the answer to
   a duplicate, which changes what `Outcome.DUPLICATE` returns (choice 2), and an optional
   key field that the plugin's tool path fills with the message's hash (choice 5). Its
-  "`sent_at` is the message's own" (line 78) holds for the routed phrase, and for the
-  script, which has no message, reads as the moment of the first attempt. The draft,
-  `proposed`: `household-assistant-0105-adr-0077-amendment.md`, its number provisional the
-  same way (0104 is the highest across that repository's refs on 2026-12-04).
+  "`sent_at` is the message's own" (line 78) holds for the routed phrase and, by pick 9, the
+  tool path, and for the script, which has no message, reads as the moment of the first
+  attempt. The draft, `proposed`: `household-assistant-0107-adr-0077-amendment.md`,
+  renumbered from 0105 on 2026-12-09 because household-assistant merged its 0105 and 0106
+  since; its number is checked again before it is filed.
 - **Not amended**: household-assistant ADR 0088, the function's own failure line, whose
   "may" already avoids a false "not done" and which the partner reads too; smart-home ADRs
   0035 and 0036, since the two toolsets and the secret's readers do not change.
