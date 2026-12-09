@@ -4,8 +4,9 @@
 - Status: read by Zack on 2026-12-08: "This looks good." He picked the option and the
   sessions it covers on 2026-12-07, before this note existed, from a short basis in chat;
   both picks and his reading are quoted under "Zack's choice". Of the calls this draft made
-  he has ruled on two, the approval text and answering a question the gateway asks as a
-  batch; the rest stand as drafted, not ruled on one by one.
+  he has ruled on three: the approval text, answering a question the gateway asks as a
+  batch, and what a text may answer with. The rest stand as drafted, not ruled on one by
+  one.
 - Sources: Issue #36; smart-home ADRs 0032, 0035 and 0037 and household-assistant ADR 0077,
   read at each repository's `origin/main` on 2026-12-07; this repository's README,
   `docs/security.md`, `docs/http-api.md` and code at `84cc495`; Claude Code's and Hermes
@@ -249,6 +250,15 @@ fire for him, that answering a question is the common case and the build could n
 and that doing it takes a fifth gateway call. Asked "Build question answering on the request
 path next?", he answered "sure".
 
+That evening, once an answer sent by a script had reached a throwaway session: he was told
+that with `smart` approvals a free-word answer lets whoever can text as him redirect a
+switched-on session that waits on a question, with the commands that follow put to no
+person, which is the shell behind a text that ADR 0035 closed. A picker asked "What may a
+text answer a session's question with?", offering choices only, free words as built, or
+both by a second switch. His answer, the third row as written: "Both, by a second switch:
+choices only by default, and free words only for a session where you type a separate
+command at the Mac (for example /text on words). More build work than the first option."
+
 ## The design of (d)
 
 ### What Hermes offers, and what it does not
@@ -290,7 +300,10 @@ it would simplify the lookup below and is not required.
 
 1. **Switching a session on, at the Mac.** `imessage-questions`, the plugin in the profile
    whose sessions ask, gains a slash command, `/text on` and `/text off`, typed in the
-   session itself. A text cannot switch a session on. A switched-on session's question or
+   session itself. `/text on` switches it on for picks: a text may choose one of the choices
+   a question offered and carries no words into the session. `/text on words` switches it
+   on for words too (his ruling of 2026-12-08, under "Zack's choice"). A text cannot switch
+   a session on, or change which way it is on. A switched-on session's question or
    approval request is texted at once, with no two-minute wait. A session that was never
    switched on behaves as today: its unanswered question is texted after the delay, with
    "answer at the Mac", and nothing comes back.
@@ -316,7 +329,10 @@ it would simplify the lookup below and is not required.
    - `/s` lists the switched-on sessions and what each is waiting on.
    - `/s 7 yes` and `/s 7 no` approve once, or deny, the command that prompt 7 is waiting on.
      Never "for the session" and never "always".
-   - `/s 7 <words>` answers the question prompt 7 asked, with those words.
+   - `/s 7 2` picks the second choice the question prompt 7 asked offered. The listener
+     sends the choice as the gateway lists it, never a string from the text.
+   - `/s 7 <words>` answers that question with those words, only in a session switched on
+     for words. Elsewhere it is refused, and a question with no choices waits at the Mac.
    - `/s stop 2` stops session 2 of the list.
 
    Anything else beginning `/s` gets one fixed line of help. A number that is closed, or
@@ -339,7 +355,8 @@ did not ask for.
 
 ### What a text can do afterwards, in one place
 
-To a switched-on session that is waiting: answer, approve once, deny. To a switched-on
+To a switched-on session that is waiting: pick one of its question's choices, approve once,
+deny; and answer in words, where he switched that on at the Mac too. To a switched-on
 session: stop it. To any other session, or to the Mac: nothing new. The texting assistant
 keeps its two toolsets and its five slash commands, with `/s` beside them as a sixth that
 runs no gateway command of its own.
@@ -375,9 +392,13 @@ this branch's research notes for Zack to read; it is committed nowhere until he 
 
 ## Calls this draft made that Zack has not ruled on
 
-- **Free words as an answer.** His pick says "answer". The narrower rule is a number that
-  picks one of the question's offered choices, with free words refused; it closes the
-  answer-then-approve path and leaves open-ended questions for the Mac.
+- **Free words as an answer.** Ruled on 2026-12-08 and built: a number that picks one of
+  the question's offered choices by default, with free words refused and an open-ended
+  question left for the Mac; free words only in a session he switched on for them with
+  `/text on words`. The first build sent any words to any switched-on session. Not ruled
+  on: the command's name is the example in the row he picked; a bare number in a words
+  session is a pick, and one past the choices is refused in both; a question that takes
+  several choices at the Mac takes one by text.
 - **Approve once only.** A text never approves "for the session" or "always".
 - **Switched on at the Mac, by `/text on`, per session.** Not by text, and not for every
   session of the profile. Whether it should switch itself off (after some hours, or when he
@@ -410,9 +431,9 @@ this branch's research notes for Zack to read; it is committed nowhere until he 
   own panel uses; it reads no other request (a password, a secret) and sends no response
   frame. That request's words are redacted by Hermes only while the profile's setting is
   on, so the listener forces Hermes's own redaction on them and texts nothing when that
-  fails. Not ruled on: an answer is sent as typed, with no mapping from a choice's number,
-  and a second answer to the same number replaces the first while the batch is open.
-  Whether such a session's approvals take a side path of their own was not traced.
+  fails. Not ruled on: a second answer to the same number replaces the first while the
+  batch is open. Whether such a session's approvals take a side path of their own was not
+  traced.
 - **Approvals by text will seldom fire for him.** Found on 2026-12-08: his approval mode is
   `smart`, so a person is asked only when the guardian model is unsure. The approval half
   is built and stays; a question is what his sessions usually wait on.
@@ -443,6 +464,11 @@ gateway client ran it, as a process of its own, against another throwaway CLI se
 waiting on one question with two choices. The client's read found the question, its
 `clarify.lock` with one word was taken, and by Zack's account at the Mac the card closed on
 its own, the session said he had picked that word, and nothing flickered that he noticed.
+
+And once with the pick built, that evening: the same script picked choice 2 of a third
+throwaway session's two-choice question. The pick was taken, the card closed, and the
+session named one of its two choices as his answer; which was listed second on the card he
+could not say.
 
 Read in source or documentation, and never run: that a second client can answer such a
 session's approval; that the client does the same from inside the gateway's process, where
