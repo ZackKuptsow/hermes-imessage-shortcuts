@@ -32,6 +32,11 @@ SESSION_TEXTS = ("/s", "/S", "/s 1 yes", "/s 1 no", f"/s 1 {ANSWER}", "/s stop 1
 NOT_SESSION_TEXTS = ("/sx", "/status", "/steer go", "/stop", "hello /s", "s 1 yes")
 
 
+def session_on_words() -> dict:
+    """A `session_on` posted by `/text on words`: words go as typed."""
+    return {**session_on(), "answers": "words"}
+
+
 class SessionSettingsTest(SessionHarness):
     def test_session_control_is_off_by_default(self):
         with mock.patch.dict(os.environ, {"IMESSAGE_SHORTCUTS_SESSION_CONTROL": ""}):
@@ -58,7 +63,8 @@ class SessionRoutingTest(SessionHarness):
         return status
 
     async def switched_on_with_a_question(self) -> None:
-        await self.event(session_on())
+        # Switched on with `/text on words`: these tests send words (choices only: test_session_route_answers.py).
+        await self.event(session_on_words())
         await self.prompt_opens()
         self.record.unlink()  # the prompt's own text
 
@@ -101,7 +107,7 @@ class SessionRoutingTest(SessionHarness):
         await self.switched_on_with_a_question()
         await self.post_and_settle(adapter, "/s", sender=ZACK_EMAIL.upper())
         self.assertEqual(self.argument(0, TO_ARGUMENT_PREFIX), ZACK_EMAIL)
-        self.assertEqual(self.sent_texts(), [f"Session 1, {LABEL}: question 1"])
+        self.assertEqual(self.sent_texts(), [f"Session 1, {LABEL} (choices or words): question 1"])
 
     async def test_an_answer_reaches_the_sessions_own_profile_and_done_is_texted_back(self):
         adapter = await self.start_adapter()
@@ -134,7 +140,7 @@ class SessionRoutingTest(SessionHarness):
 
     async def test_each_question_of_a_batch_is_answered_by_its_own_number_with_a_lock_on_its_qid(self):
         adapter = await self.start_adapter()
-        await self.event(session_on())
+        await self.event(session_on_words())
         request_id = self.gateway_asks(("Which branch?", ("main", "staging")), ("Which file?", ()),
                                        ("Run the tests first?", ()))
         self.assertEqual((await self.event(prompt_opened()))[0], 202)

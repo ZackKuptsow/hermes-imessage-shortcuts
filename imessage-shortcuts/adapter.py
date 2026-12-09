@@ -48,10 +48,11 @@ question secret (docs/session-commands.md). While it is on, `POST /imessage/sess
 switched-on sessions and their open prompts (`session_board`), texting each prompt as it
 opens in the words the session's gateway holds for it, read through the gateway's client
 protocol, never in the words posted; and a text whose first token is `/s` goes, once every check on the text has passed, to
-`session_control` and never to the gateway: it lists the board, or answers, approves once,
-denies or stops one switched-on session through the gateway's own client protocol
-(`gateway_session_client`, a closed list of five methods). While it is off, both behave as
-before: the route answers 404 and `/s` reaches the model as words.
+`session_control` and never to the gateway: it lists the board, or picks a question's choice
+(or, in a session switched on with words, answers it), approves once, denies or stops one
+switched-on session through the gateway's own client protocol (`gateway_session_client`, a
+closed list of five methods). While it is off, both behave as before: the route answers 404
+and `/s` reaches the model as words.
 
 Nothing here logs a text, a handle or the secret.
 """
@@ -599,7 +600,7 @@ class ImessageShortcutsAdapter(BasePlatformAdapter):
                 prompts = board.open_prompts(event.session_id, event.request_id, event.kind, read.prompts)
                 return await self._text_prompts(settings, board, prompts)
             if isinstance(event, inbound.SessionOn):
-                board.switch_on(event.session_id, event.profile, event.label)
+                board.switch_on(event.session_id, event.profile, event.label, event.answers)
             elif isinstance(event, inbound.SessionOff):
                 board.switch_off(event.session_id)
             else:
@@ -634,7 +635,8 @@ class ImessageShortcutsAdapter(BasePlatformAdapter):
                             prompts: tuple[session_board.OpenPrompt, ...]) -> web.Response:
         """Text what one event opened, in one text; when it cannot go out, take all of it off the board again."""
         session = board.session_for(prompts[0].session_id)
-        text = session_text.compose_prompts_text(prompts, session.label if session else "")
+        label, answers = (session.label, session.answers) if session else ("", session_board.AnswerMode.CHOICES)
+        text = session_text.compose_prompts_text(prompts, label, answers)
         # A command to approve must read as the session will run it, so it skips the Markdown strip.
         as_written = prompts[0].kind is session_board.PromptKind.APPROVAL
         sent = await self._send_text(settings, settings.allowed[0], text, as_written=as_written)

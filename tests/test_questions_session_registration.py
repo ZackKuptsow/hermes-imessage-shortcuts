@@ -34,6 +34,8 @@ QUESTION = "Which branch should the fix land on?"
 QUESTION_SECRET = "q" * 40
 SESSION_ID = "local-0123456789abcdef"
 WAIT_SECONDS = 10
+ON_CHOICES = "Texts are on for this session: a text can pick one of a question's choices, never send words."
+ON_WORDS = "Texts are on for this session: a text can pick one of a question's choices or answer in words."
 
 
 def unused_port() -> int:
@@ -116,7 +118,7 @@ class SessionCommandsRegisteredTest(unittest.TestCase):
 
         reply = invoke_plugin_command(self.context.commands["text"], arguments, source=None, session_id=session_id,
                                       session_key="agent:main:local:dm:someone", platform=platform)
-        if reply == "Texts are on for this session.":
+        if reply in (ON_CHOICES, ON_WORDS):
             self.switched_on.add(session_id)
         return reply
 
@@ -137,12 +139,21 @@ class SessionCommandsRegisteredTest(unittest.TestCase):
             self.assertIsNone(retired("text"))
 
     def test_text_on_posts_the_session_with_its_profile_and_folder_and_switches_it_on(self):
-        self.assertEqual(self.text("on"), "Texts are on for this session.")
+        self.assertEqual(self.text("on"), ON_CHOICES)
         (event,) = self.listener.wait_for(1)
         self.assertEqual(event, {"path": "/imessage/session", "event": "session_on", "session_id": SESSION_ID,
-                                 "profile": "coder", "label": "dotfiles"})
+                                 "profile": "coder", "label": "dotfiles", "answers": "choices"})
         self.assertEqual(self.listener.headers[0]["X-Hermes-Secret"], QUESTION_SECRET)
-        self.assertEqual(self.text(""), "Texts are on for this session.")
+        self.assertEqual(self.text(""), ON_CHOICES)
+
+    def test_text_on_words_posts_the_words_mode_and_the_command_says_how_to_type_it(self):
+        self.assertEqual(self.text("on words"), ON_WORDS)
+        (event,) = self.listener.wait_for(1)
+        self.assertEqual(event["answers"], "words")
+        self.assertEqual(self.text(""), ON_WORDS)
+        registration = questions_plugin_module("registration")
+        self.assertEqual(registration.COMMAND_ARGUMENTS_HINT, "[on|on words|off]")
+        self.assertIn("/text on words", registration.COMMAND_DESCRIPTION)
 
     def test_a_switched_on_sessions_question_is_posted_at_once_without_holding_the_agents_thread(self):
         self.text("on")
@@ -227,7 +238,7 @@ class ThroughBothPluginsTest(SessionHarness):
 
     async def test_a_switched_on_sessions_question_and_approval_are_texted_at_once_with_their_numbers(self):
         await self.start_adapter()
-        self.assertEqual(await self.text("on"), "Texts are on for this session.")
+        self.assertEqual(await self.text("on"), ON_CHOICES)
         (session,) = self.board.sessions()
         self.assertEqual((session.session_id, session.profile, session.label), (SESSION_ID, "coder", "dotfiles"))
         self.gateway_holds("question", QUESTION)
@@ -236,8 +247,9 @@ class ThroughBothPluginsTest(SessionHarness):
         self.ask(kind="approval", prompt=COMMAND, request_id="request-0002")
         await self.until(lambda: len(self.imsg_calls()) == 2)
         question, approval = self.board.prompts_of(SESSION_ID)
-        self.assertEqual(self.sent_texts(), [self.session_text.compose_prompt_text(question, "dotfiles"),
-                                             self.session_text.compose_prompt_text(approval, "dotfiles")])
+        choices = self.session_board.AnswerMode.CHOICES
+        self.assertEqual(self.sent_texts(), [self.session_text.compose_prompt_text(question, "dotfiles", choices),
+                                             self.session_text.compose_prompt_text(approval, "dotfiles", choices)])
         self.assertEqual((question.text, approval.text), (QUESTION, COMMAND))
         for request_id in ("request-0001", "request-0002"):
             self.context.hooks["on_human_input_resolved"](request_id=request_id, outcome="submitted",
@@ -245,6 +257,16 @@ class ThroughBothPluginsTest(SessionHarness):
         await self.until(lambda: self.board.prompts_of(SESSION_ID) == ())
         self.assertEqual(await self.text("off"), "Texts are off for this session (the listener answered 202).")
         self.assertEqual(self.board.sessions(), ())
+
+    async def test_the_mode_typed_at_the_mac_reaches_the_board_and_typed_again_replaces_it(self):
+        await self.start_adapter()
+        self.assertEqual(await self.text("on words"), ON_WORDS)
+        (words,) = self.board.sessions()
+        self.assertEqual(await self.text("on"), ON_CHOICES)
+        (choices,) = self.board.sessions()
+        self.assertEqual((words.answers, choices.answers),
+                         (self.session_board.AnswerMode.WORDS, self.session_board.AnswerMode.CHOICES))
+        self.assertEqual(words.number, choices.number)
 
     async def test_with_session_control_off_text_on_says_so_and_the_session_stays_off(self):
         with mock.patch.dict(os.environ, {"IMESSAGE_SHORTCUTS_SESSION_CONTROL": ""}):

@@ -31,6 +31,10 @@ start one (the design note, "What Hermes offers"). So:
 - an answer goes only to the prompt whose id the board recorded when its text went out, and
   only while the attach still shows it open with the recorded kind (a batch question: its
   request still listed with its question id); nothing is sent otherwise;
+- a pick (`PickChoice`, `LockChoice`) carries a choice's number and the count of choices
+  texted, never a string: the answer sent is the choice's own string from the same attach
+  that found the question open (`picked_choice`), and nothing is sent when that attach lists
+  another number of choices or no such choice;
 - the ticket names the session's own profile and reaches no other: this module never
   asks for a wider one.
 
@@ -49,6 +53,7 @@ from __future__ import annotations
 
 import asyncio
 import enum
+import json
 import re
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
@@ -149,7 +154,32 @@ class StopTurn:
     """Interrupt the session's current turn."""
 
 
-SessionAction = AnswerQuestion | AnswerApproval | LockAnswer | StopTurn
+@dataclass(frozen=True)
+class PickChoice:
+    """Pick choice *choice* (from 1) of the session's open question *prompt_id*, texted with *choice_count* choices.
+
+    It carries no words: the choice's string is taken from the fresh attach (`picked_choice`).
+    """
+
+    prompt_id: str
+    choice: int
+    choice_count: int
+
+
+@dataclass(frozen=True)
+class LockChoice:
+    """Pick choice *choice* (from 1) of question *question_id* of batch request *request_id*, of *choice_count* texted.
+
+    It carries no words: the choice's string is taken from the fresh attach (`picked_choice`).
+    """
+
+    request_id: str
+    question_id: str
+    choice: int
+    choice_count: int
+
+
+SessionAction = AnswerQuestion | AnswerApproval | LockAnswer | PickChoice | LockChoice | StopTurn
 
 
 @dataclass(frozen=True)
@@ -164,6 +194,7 @@ class GatewayPrompt:
     text: str  # an approval's command, or a question's question
     choices: tuple[str, ...] = ()  # a question's offered choices, as the attach lists them
     question_id: str = ""
+    multi_select: bool = False  # a question that takes several choices at the Mac
 
 
 @dataclass(frozen=True)
@@ -279,7 +310,8 @@ def gateway_prompt(prompt: dict, kind: str) -> GatewayPrompt | None:
     if not has_usable_ids(prompt) or not has_words(words):
         return None
     choices = offered_choices(prompt) if kind == HERMES_QUESTION_KIND else ()
-    return GatewayPrompt(prompt_id=prompt["prompt_id"], text=words, choices=choices)
+    return GatewayPrompt(prompt_id=prompt["prompt_id"], text=words, choices=choices,
+                         multi_select=kind == HERMES_QUESTION_KIND and prompt.get("multi_select") is True)
 
 
 def batch_requests(snapshot: Any) -> list[dict]:
@@ -320,15 +352,35 @@ def batch_prompts(request: dict, redact: Callable[[str], str]) -> tuple[GatewayP
         if not has_words(words):
             return None
         prompts.append(GatewayPrompt(prompt_id=request["id"], text=words, choices=choices,
-                                     question_id=question["qid"]))
+                                     question_id=question["qid"], multi_select=question.get("multi_select") is True))
     return tuple(prompts)
 
 
-def is_recorded_batch_question(snapshot: Any, request_id: str, question_id: str) -> bool:
-    """Whether the attach lists exactly one batch request *request_id*, usable, with question *question_id*."""
+def the_recorded_batch_question(snapshot: Any, request_id: str, question_id: str) -> dict | None:
+    """Question *question_id* of the one usable batch request *request_id* the attach lists, or None."""
     matching = [request for request in batch_requests(snapshot) if request.get("id") == request_id]
     questions = batch_questions(matching[0]) if len(matching) == 1 else None
-    return questions is not None and any(question["qid"] == question_id for question in questions)
+    return next((question for question in questions or () if question["qid"] == question_id), None)
+
+
+def picked_choice(question: dict, choice: int, choice_count: int) -> str | None:
+    """The answer a pick of *choice* sends, from *question* as the fresh attach holds it; None when it cannot be sent.
+
+    What Hermes's clients send when a person picks a choice: the choice's string exactly as
+    the question's `choices` holds it (the first marked "(Recommended)", which Hermes strips
+    and maps back to its own raw choice, `tools/clarify_tool.py` `_clean_answer` and
+    `_result`), and for a multi-select question a JSON array of that one string, as the TUI,
+    the classic CLI and Hermes's own typed-number reading send it. None unless the attach
+    lists exactly *choice_count* choices, every one a string with words, and *choice* is one
+    of them: a question whose choices changed since its text went out is not picked from.
+    """
+    offered = question.get("choices")
+    if not isinstance(offered, list) or len(offered) != choice_count or not all(has_words(item) for item in offered):
+        return None
+    if not 1 <= choice <= choice_count:
+        return None
+    picked = offered[choice - 1]
+    return json.dumps([picked], ensure_ascii=False) if question.get("multi_select") is True else picked
 
 
 def the_recorded_prompt(snapshot: Any, kind: str, prompt_id: str) -> dict | None:
@@ -411,33 +463,43 @@ class GatewaySessionClient:
             snapshot = await send(client, METHOD_ATTACH, session_id=session_id, omit_messages=True)
             if isinstance(action, StopTurn):
                 return await self._interrupt(client, session_id, snapshot)
-            if isinstance(action, LockAnswer):
+            if isinstance(action, (LockAnswer, LockChoice)):
                 return await self._lock(client, snapshot, action)
-            kind = HERMES_QUESTION_KIND if isinstance(action, AnswerQuestion) else HERMES_APPROVAL_KIND
+            kind = HERMES_APPROVAL_KIND if isinstance(action, AnswerApproval) else HERMES_QUESTION_KIND
             prompt = the_recorded_prompt(snapshot, kind, action.prompt_id)
             if prompt is None:
                 return ActionResult(Outcome.NOT_OPEN)
             ids = {"session_id": session_id, "execution_generation": prompt["execution_generation"],
                    "prompt_id": prompt["prompt_id"]}
-            if isinstance(action, AnswerQuestion):
-                answered = await send(client, METHOD_ANSWER_QUESTION, **ids, answer=action.words)
-            else:
+            if isinstance(action, AnswerApproval):
                 choice = CHOICE_ONCE if action.approve else CHOICE_DENY
                 answered = await send(client, METHOD_ANSWER_APPROVAL, **ids, choice=choice)
+            else:
+                answer = (action.words if isinstance(action, AnswerQuestion)
+                          else picked_choice(prompt, action.choice, action.choice_count))
+                if answer is None:
+                    return ActionResult(Outcome.NOT_OPEN)
+                answered = await send(client, METHOD_ANSWER_QUESTION, **ids, answer=answer)
         resolved = isinstance(answered, dict) and answered.get("status") == RESOLVED_STATUS
         return ActionResult(Outcome.DONE if resolved else Outcome.NOT_OPEN)
 
     @staticmethod
-    async def _lock(client: Any, snapshot: Any, action: LockAnswer) -> ActionResult:
+    async def _lock(client: Any, snapshot: Any, action: LockAnswer | LockChoice) -> ActionResult:
         """Lock one batch question's answer, while the attach still lists its request with that question.
 
-        Hermes keeps a lock editable until the last question of the request is locked, so a
-        second answer to the same question while the request is open replaces the first.
+        A pick's answer is the choice's string from this same attach (`picked_choice`). Hermes
+        keeps a lock editable until the last question of the request is locked, so a second
+        answer to the same question while the request is open replaces the first.
         """
-        if not is_recorded_batch_question(snapshot, action.request_id, action.question_id):
+        question = the_recorded_batch_question(snapshot, action.request_id, action.question_id)
+        if question is None:
+            return ActionResult(Outcome.NOT_OPEN)
+        answer = (action.words if isinstance(action, LockAnswer)
+                  else picked_choice(question, action.choice, action.choice_count))
+        if answer is None:
             return ActionResult(Outcome.NOT_OPEN)
         locked = await send(client, METHOD_LOCK_ANSWER, request_id=action.request_id,
-                            question_id=action.question_id, answer=action.words)
+                            question_id=action.question_id, answer=answer)
         taken = isinstance(locked, dict) and locked.get("status") == LOCKED_STATUS
         return ActionResult(Outcome.DONE if taken else Outcome.NOT_OPEN)
 

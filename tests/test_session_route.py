@@ -227,8 +227,8 @@ class SessionRouteTest(SessionHarness):
         status = (await self.prompt_opens(text="Ship to main or staging?", posted=QUESTION,
                                           choices=("main", "staging **now**")))[0]
         self.assertEqual(status, 202)
-        self.assertEqual(self.sent_texts(), [(f"Question 1 from {LABEL}:\nShip to main or staging?\nChoices:\n- main\n"
-                                              "- staging now\n\nTo answer: /s 1 your answer")])
+        self.assertEqual(self.sent_texts(), [(f"Question 1 from {LABEL}:\nShip to main or staging?\n1. main\n"
+                                              "2. staging now\n\nTo pick a choice: /s 1 1")])
         self.assertEqual(self.board.prompt(1).text, "Ship to main or staging?")
 
     async def test_a_question_the_attach_lists_only_under_open_requests_is_texted_with_a_number(self):
@@ -237,8 +237,8 @@ class SessionRouteTest(SessionHarness):
         await self.event(session_on())
         request_id = self.gateway_asks(("Ship to main or staging?", ("main", "staging")))
         self.assertEqual((await self.event(prompt_opened(text=QUESTION)))[:2], (202, None))
-        self.assertEqual(self.sent_texts(), [(f"Question 1 from {LABEL}:\nShip to main or staging?\nChoices:\n- main\n"
-                                              "- staging\n\nTo answer: /s 1 your answer")])
+        self.assertEqual(self.sent_texts(), [(f"Question 1 from {LABEL}:\nShip to main or staging?\n1. main\n"
+                                              "2. staging\n\nTo pick a choice: /s 1 1")])
         prompt = self.board.prompt(1)
         self.assertEqual((prompt.prompt_id, prompt.question_id, prompt.request_id), (request_id, "q0", REQUEST_ID))
 
@@ -249,9 +249,11 @@ class SessionRouteTest(SessionHarness):
                                        ("Run the tests first?", ("yes", "no")))
         self.assertEqual((await self.event(prompt_opened(text=QUESTION)))[:2], (202, None))
         self.assertEqual(self.sent_texts(), [(
-            f"3 questions from {LABEL}:\n\nQuestion 1:\nWhich branch?\nChoices:\n- main\n- staging\n\n"
-            "Question 2:\nWhich file?\n\nQuestion 3:\nRun the tests first?\nChoices:\n- yes\n- no\n\n"
-            "Each needs its own answer: /s 1 your answer, /s 2 your answer, /s 3 your answer")])
+            f"3 questions from {LABEL}:\n\nQuestion 1:\nWhich branch?\n1. main\n2. staging\nTo pick a choice: /s 1 1\n\n"
+            "Question 2:\nWhich file?\nIt offers no choices to pick, so it waits at the Mac. Typed in the session, "
+            "/text on words would let a text answer it in words.\n\n"
+            "Question 3:\nRun the tests first?\n1. yes\n2. no\nTo pick a choice: /s 3 1\n\n"
+            "Each question needs its own reply.")])
         self.assertEqual([(prompt.number, prompt.prompt_id, prompt.question_id, prompt.request_id)
                           for prompt in self.board.prompts_of(SESSION_ID)],
                          [(1, request_id, "q0", REQUEST_ID), (2, request_id, "q1", REQUEST_ID),
@@ -393,7 +395,7 @@ class SessionRouteTest(SessionHarness):
 
     async def test_a_question_is_texted_to_the_first_handle_with_its_number_and_reply(self):
         await self.start_adapter()
-        await self.event(session_on())
+        await self.event({**session_on(), "answers": "words"})
         self.assertEqual((await self.prompt_opens())[:2], (202, None))
         self.assertEqual(self.argument(0, TO_ARGUMENT_PREFIX), ZACK_PHONE)
         self.assertEqual(self.sent_texts(), [f"Question 1 from {LABEL}:\n{QUESTION}\n\nTo answer: /s 1 your answer"])

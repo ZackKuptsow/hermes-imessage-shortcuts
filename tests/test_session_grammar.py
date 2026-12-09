@@ -54,6 +54,18 @@ class ParseTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertIsNone(self.parse(text).verdict)
 
+    def test_a_bare_whole_number_names_a_choice_with_a_phones_punctuation(self):
+        cases = {"/s 7 2": 2, "/s 7 1.": 1, "/s 7 3!": 3, "/s 7 02": 2, "/s 7 0": 0, "/s 7 999999": 999999}
+        for text, choice in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(self.parse(text).choice, choice)
+
+    def test_other_words_name_no_choice(self):
+        for text in ("/s 7 2 please", "/s 7 two", "/s 7 -1", "/s 7 1.5", "/s 7 ７", "/s 7 ²", "/s 7 1234567",
+                     "/s 7 #2", "/s 7 2,3", "/s 7 1 2", "/s 7 yes"):
+            with self.subTest(text=text):
+                self.assertIsNone(self.parse(text).choice)
+
     def test_stop_and_a_number_stops_that_session(self):
         for text in ("/s stop 2", "/S STOP 2", "/s Stop 2.", "/s stop 2!"):
             with self.subTest(text=text):

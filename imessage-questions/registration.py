@@ -14,8 +14,9 @@ from .switched_on import SwitchedOnSessions
 from .text_command import TextCommand
 from .waiting import WaitingQuestions
 
-COMMAND_ARGUMENTS_HINT = "[on|off]"
-COMMAND_DESCRIPTION = "Text this session's questions and approvals to your phone: /text on, /text off, or /text"
+COMMAND_ARGUMENTS_HINT = "[on|on words|off]"
+COMMAND_DESCRIPTION = ("Text this session's questions and approvals to your phone: /text on (a text picks a choice), "
+                       "/text on words (or answers in words), /text off, or /text")
 COMMAND_NAME = "text"
 HOOK_REQUEST = "on_human_input_request"
 HOOK_RESOLVED = "on_human_input_resolved"

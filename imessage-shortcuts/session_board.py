@@ -40,6 +40,7 @@ class GatewayCopy(Protocol):
     text: str
     choices: tuple[str, ...]
     question_id: str
+    multi_select: bool
 
 
 class PromptKind(enum.Enum):
@@ -47,6 +48,18 @@ class PromptKind(enum.Enum):
 
     APPROVAL = "approval"
     QUESTION = "question"
+
+
+class AnswerMode(enum.Enum):
+    """What a text may answer a switched-on session's question with, as typed at the Mac.
+
+    CHOICES (`/text on`, and a `session_on` that names no mode): only a choice's number,
+    picked from the question's own choices. WORDS (`/text on words`): a choice's number, or
+    words sent as typed. Only the event route sets it; nothing a text says changes it.
+    """
+
+    CHOICES = "choices"
+    WORDS = "words"
 
 
 class BoardRefusal(Exception):
@@ -67,12 +80,13 @@ class SessionNotOnError(BoardRefusal):
 
 @dataclass(frozen=True)
 class SwitchedOnSession:
-    """One session switched on at the Mac: its list number, its id, its profile and its label."""
+    """One session switched on at the Mac: its list number, its id, its profile, its label, and its answer mode."""
 
     number: int
     session_id: str
     profile: str
     label: str
+    answers: AnswerMode = AnswerMode.CHOICES
 
 
 @dataclass(frozen=True)
@@ -82,8 +96,9 @@ class OpenPrompt:
     *prompt_id* is the gateway's id for it, *text* the gateway's own words (an approval's
     command, a question's question) and *choices* a question's offered choices, all as the
     session's attach showed them; for a question of a batch request, *prompt_id* is the
-    request's id and *question_id* the question's own id in it. *request_id* is the poster's
-    id, by which it closes.
+    request's id and *question_id* the question's own id in it. *multi_select* says the
+    question takes several choices at the Mac. *request_id* is the poster's id, by which it
+    closes.
     """
 
     number: int
@@ -94,6 +109,7 @@ class OpenPrompt:
     prompt_id: str
     choices: tuple[str, ...] = ()
     question_id: str = ""
+    multi_select: bool = False
 
 
 class SessionBoard:
@@ -105,20 +121,24 @@ class SessionBoard:
         self._session_numbers = itertools.count(1)
         self._sessions: dict[str, SwitchedOnSession] = {}
 
-    def switch_on(self, session_id: str, profile: str, label: str) -> SwitchedOnSession:
-        """Put a session on the board, or take a new profile and label for one already on.
+    def switch_on(self, session_id: str, profile: str, label: str,
+                  answers: AnswerMode = AnswerMode.CHOICES) -> SwitchedOnSession:
+        """Put a session on the board, or take a new profile, label and answer mode for one already on.
+
+        One already on keeps its number and its open prompts: `/text on` typed again at the
+        Mac narrows or widens what a text may answer them with.
 
         Raises:
             BoardFullError: a new session while MAXIMUM_SESSIONS are on.
         """
         known = self._sessions.get(session_id)
         if known is not None:
-            updated = replace(known, label=label, profile=profile)
+            updated = replace(known, label=label, profile=profile, answers=answers)
         elif len(self._sessions) >= MAXIMUM_SESSIONS:
             raise BoardFullError(f"the board already holds {MAXIMUM_SESSIONS} sessions")
         else:
             updated = SwitchedOnSession(number=next(self._session_numbers), session_id=session_id,
-                                        profile=profile, label=label)
+                                        profile=profile, label=label, answers=answers)
         self._sessions[session_id] = updated
         return updated
 
@@ -178,7 +198,7 @@ class SessionBoard:
             raise BoardFullError(f"the board would hold more than {MAXIMUM_OPEN_PROMPTS} open prompts")
         opened = tuple(OpenPrompt(number=next(self._prompt_numbers), session_id=session_id, request_id=request_id,
                                   kind=kind, text=copy.text, prompt_id=copy.prompt_id, choices=copy.choices,
-                                  question_id=copy.question_id) for copy in copies)
+                                  question_id=copy.question_id, multi_select=copy.multi_select) for copy in copies)
         for prompt in opened:
             self._prompts[prompt.number] = prompt
         return opened
@@ -235,6 +255,7 @@ class _Copy:
     text: str
     choices: tuple[str, ...] = ()
     question_id: str = ""
+    multi_select: bool = False
 
 
 # One per process, so no number is reused while it lives: the listener reads it through the module.

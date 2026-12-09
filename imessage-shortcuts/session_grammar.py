@@ -6,12 +6,15 @@ either model as a turn (the design note's part 4). The set is closed:
     /s                    list the switched-on sessions
     /s <n> yes            approve prompt n once      (an approval)
     /s <n> no             deny prompt n              (an approval)
-    /s <n> <words>        answer prompt n            (a question; yes and no are words there)
+    /s <n> <k>            pick choice k of prompt n  (a question that offered choices)
+    /s <n> <words>        answer prompt n            (a question, in a session that takes words;
+                                                      yes and no are words there)
     /s stop <k>           stop session k of the list
 
 Case does not matter, surrounding whitespace is trimmed, and a phone's `.`, `!` or `?` may
-follow `yes`, `no` or `stop <k>`. Anything else beginning `/s` is help. No command switches a
-session on or opens a prompt: only the event route does that.
+follow `yes`, `no`, a choice's number or `stop <k>`. Anything else beginning `/s` is help. No
+command switches a session on, opens a prompt or changes what a session takes: only the event
+route does those, from what was typed at the Mac.
 """
 
 from __future__ import annotations
@@ -27,6 +30,7 @@ CLOSING_PUNCTUATION = r"[.!?]*"
 NUMBER = r"[0-9]{1,6}"
 NUMBER_PATTERN = re.compile(NUMBER)
 STOP_NUMBER_PATTERN = re.compile(rf"({NUMBER}){CLOSING_PUNCTUATION}")
+CHOICE_PATTERN = STOP_NUMBER_PATTERN
 VERDICT_PATTERN = re.compile(rf"(yes|no){CLOSING_PUNCTUATION}", re.IGNORECASE)
 
 
@@ -39,8 +43,9 @@ class ListSessions:
 class PromptReply:
     """`/s <n> <words>`: a reply to prompt *number*, its words as written.
 
-    Whether it approves, denies or answers depends on the prompt's kind, which only the
-    board knows: an approval takes a verdict, a question takes the words.
+    Whether it approves, denies, picks or answers depends on the prompt and its session,
+    which only the board knows: an approval takes a verdict, a question a choice's number or,
+    in a session that takes words, the words.
     """
 
     number: int
@@ -51,6 +56,15 @@ class PromptReply:
         """`yes` or `no` when the words are exactly one of them, else None."""
         matched = VERDICT_PATTERN.fullmatch(self.words)
         return matched.group(1).lower() if matched else None
+
+    @property
+    def choice(self) -> int | None:
+        """The choice's number when the words are a bare whole number, else None.
+
+        Whether that number is one of the question's choices is the board's to say.
+        """
+        matched = CHOICE_PATTERN.fullmatch(self.words)
+        return int(matched.group(1)) if matched else None
 
 
 @dataclass(frozen=True)

@@ -2,13 +2,14 @@
 
 A Hermes session on the Mac that stops to ask a question, or to have a command approved, can
 be answered from your phone: its prompt is texted to you with a number, and a reply that
-begins `/s` answers it. The texting assistant's model never sees either. The decision behind
+begins `/s` answers it, by default only by picking one of the choices the question offered.
+The texting assistant's model never sees either. The decision behind
 it is the design note,
 [2026-12-07-coding-sessions-by-text-design.md](superpowers/specs/2026-12-07-coding-sessions-by-text-design.md),
 option (d).
 
 It has not run end to end: see [What is not proven](#what-is-not-proven), and
-[What was seen live](#what-was-seen-live) for the two looks at a real gateway, one of which
+[What was seen live](#what-was-seen-live) for the three looks at a real gateway, two of which
 answered a throwaway session's question.
 
 ## Off by default
@@ -38,30 +39,45 @@ A text can never switch a session on.
 ## Switching a session on
 
 In the session, at the Mac (the CLI, the TUI or Desktop, each a session the gateway hosts),
-type `/text on`. The `imessage-questions` plugin must be enabled in the profile that runs the
-session, with its question secret ([Questions from your other
+type `/text on` or `/text on words`. The `imessage-questions` plugin must be enabled in the
+profile that runs the session, with its question secret ([Questions from your other
 sessions](../README.md#questions-from-your-other-sessions-optional)). The plugin posts
-`session_on` with the session's id, its profile and its workspace folder's name, and switches
-the session on only when the listener answers `202`. `/text off` posts `session_off` and
-switches the session off whatever the listener answers, and `/text` alone says which it is.
-The plugin keeps the switched-on sessions in memory: a gateway restart switches every one off,
-on both sides.
+`session_on` with the session's id, its profile, its workspace folder's name and its answer
+mode, and switches the session on only when the listener answers `202`. `/text off` posts
+`session_off` and switches the session off whatever the listener answers, and `/text` alone
+says which it is. The plugin keeps the switched-on sessions in memory: a gateway restart
+switches every one off, on both sides.
+
+The two switches say what a text may answer the session's questions with:
+
+- `/text on`: choices only. A text may pick one of the choices a question offered (`/s 5 1`)
+  and nothing else; a question that offered no choices waits at the Mac. This is the default: a
+  `session_on` that names no mode is choices only.
+- `/text on words`: choices or words. A text may pick a choice, or answer in words, sent to the
+  session as typed.
+
+Either typed again replaces the other and keeps the session's number and its open prompts:
+`/text on` after `/text on words` narrows it back, and takes effect on a question already
+texted. Only these commands, typed in the session at the Mac, set the mode; no text can.
 
 What each reply says (one line, naming the state and the listener's status and nothing else):
 
 | Typed | Reply |
 |---|---|
-| `/text on`, taken | `Texts are on for this session.` |
-| `/text on`, a `404` | `Texts stay off for this session: session control is off in the texting profile (the listener answered 404).` |
-| `/text on`, any other status | `Texts stay off for this session: the listener answered 409.` (its status) |
-| `/text on`, no answer | `Texts stay off for this session: the listener could not be reached.` |
-| `/text on`, the plugin's settings refused | `Texts stay off for this session: this profile's imessage-questions settings were refused, and the log says why.` |
-| `/text on` in a chat on a messaging platform, or the classic CLI | `Texts stay off: only a session at the Mac (CLI, TUI or Desktop) can be switched on.` |
+| `/text on`, taken | `Texts are on for this session: a text can pick one of a question's choices, never send words.` |
+| `/text on words`, taken | `Texts are on for this session: a text can pick one of a question's choices or answer in words.` |
+| `/text on` or `/text on words`, a `404` | `Texts stay off for this session: session control is off in the texting profile (the listener answered 404).` |
+| `/text on` or `/text on words`, any other status | `Texts stay off for this session: the listener answered 409.` (its status) |
+| `/text on` or `/text on words`, no answer | `Texts stay off for this session: the listener could not be reached.` |
+| `/text on` or `/text on words`, the plugin's settings refused | `Texts stay off for this session: this profile's imessage-questions settings were refused, and the log says why.` |
+| `/text on` or `/text on words` in a chat on a messaging platform, or the classic CLI | `Texts stay off: only a session at the Mac (CLI, TUI or Desktop) can be switched on.` |
 | `/text off` | `Texts are off for this session (the listener answered 202).` (its status), or `(the listener could not be reached)`, or `(the listener was not told: this profile's imessage-questions settings were refused)` |
-| `/text` | `Texts are on for this session.` or `Texts are off for this session.` |
-| anything else | `Type /text on, /text off, or /text alone for this session's state.` |
+| `/text` | the line for its mode, as for `/text on` or `/text on words` taken, or `Texts are off for this session.` |
+| anything else | `Type /text on (a text picks a choice), /text on words (or answers in words), /text off, or /text alone for this session's state.` |
 
-`/text on` typed again posts again; an answer other than `202` then switches the session off.
+`/text on` or `/text on words` typed again posts again; an answer other than `202` then
+switches the session off at the Mac. The listener keeps the mode it last took until it hears
+`session_off` or restarts, so after a narrowing that was not taken, type `/text off`.
 
 While a session is switched on, each question it stops to ask (Hermes's `clarify`) and each
 command it waits to have approved is posted as `prompt_opened` at once, with the text Hermes
@@ -85,31 +101,44 @@ the gateway restarts.
 
 ## What a text can do
 
-The first token must be `/s` exactly (`/sx`, `/status` and `/steer` are not session
-commands). Case does not matter, and a phone's `.`, `!` or `?` after `yes`, `no` or
+The first token must be `/s` exactly (`/sx`, `/status` and `/steer` are not session commands).
+Case does not matter, and a phone's `.`, `!` or `?` after `yes`, `no`, a choice's number or
 `stop 2` is fine.
 
 | Text | What it does |
 |---|---|
-| `/s` | lists the switched-on sessions, each with its number, label and the prompts it waits on |
+| `/s` | lists the switched-on sessions, each with its number, label, answer mode and the prompts it waits on |
 | `/s 4 yes` | approves prompt 4 once, when prompt 4 is an approval |
 | `/s 4 no` | denies prompt 4, when prompt 4 is an approval |
-| `/s 3 your words` | answers prompt 3 with your words, when prompt 3 is a question (`yes` and `no` are words there); for a question of a batch, again while the batch is open replaces your answer |
+| `/s 3 2` | picks choice 2 of prompt 3, when prompt 3 is a question whose text listed a choice 2, in either mode |
+| `/s 3 your words` | answers prompt 3 with your words, only in a session switched on with `/text on words` (`yes` and `no` are words there; a bare number is a pick) |
 | `/s stop 2` | stops session 2 of the list (interrupts its current turn) |
 
+A pick is a bare whole number from 1 to the number of choices the question's text listed. For a
+question of a batch, a second pick or answer while the batch is open replaces the first.
 Anything else beginning `/s` gets one line of help. A prompt number that is not open, a reply
-that does not fit the prompt (words to an approval), or a session number that is not on the
-list gets one fixed line, and nothing is sent to the session.
+that does not fit the prompt (words to an approval), a number past a question's choices, words
+to a question in a choices-only session, any reply to a question with no choices in a
+choices-only session, or a session number that is not on the list gets one fixed line, and
+nothing is sent to the session: not even an attach.
 
 What a text cannot do: approve a command "for the session" or "always", send a session a new
-instruction, start a session, switch one on, list or reach a session that is not switched on,
-or read what a session is doing. The texting assistant keeps its two toolsets and its five
-slash commands; `/s` is handled by the plugin and runs no gateway command of its own.
+instruction, start a session, switch one on, change what a session takes (choices only or
+words), list or reach a session that is not switched on, or read what a session is doing. The
+texting assistant keeps its two toolsets and its five slash commands; `/s` is handled by the
+plugin and runs no gateway command of its own.
 
-The answer to a question is free text, and the session reads it as your words. So a phone in
-someone else's hands could answer a switched-on session's question, and then approve the
-command that answer leads to. That is the wide part of this design, and why it is off unless
-you turn it on and acts only on sessions you switched on at the Mac.
+Why choices by default. Zack's approval mode is `smart`: a guardian model settles a flagged
+command and a person is rarely asked, so whatever a text answers can lead to commands nobody
+approves. Words sent as an answer could redirect a session. A pick can only choose among what
+the session itself offered, and the words sent for it are the session's own, read from the
+session when the pick is sent ([Picking a choice](#picking-a-choice)). Asked on 2026-12-08 what
+a text may answer a session's question with, Zack chose: "Both, by a second switch: choices
+only by default, and free words only for a session where you type a separate command at the Mac
+(for example /text on words)." In a session switched on with words, a phone in someone else's
+hands could still answer a question with words and then approve the command it leads to; that
+is the wide part of this design, which is why words take their own command at the Mac, one
+session at a time.
 
 ## The texts
 
@@ -118,24 +147,37 @@ from (every reply), through the same send as every other text, so the third gate
 
 The question or command in a prompt's text is the one the session's gateway holds, read from
 the session when the prompt opens ([Acting on a session](#acting-on-a-session)), never the
-words the asking plugin posted.
+words the asking plugin posted. A question's choices are the gateway's words too, through the
+same forced redaction, numbered from 1; the first may carry Hermes's own `(Recommended)`.
 
-- A question: `Question 3 from dotfiles:`, the question, then, when the session offered
-  choices, `Choices:` and one `- main` line per choice, then `To answer: /s 3 your answer`.
-  A batch of one question reads the same.
-- A batch of several questions, in one text: `3 questions from dotfiles:`, then for each, after
-  a blank line, `Question 5:`, the question and its choices as above, and last
-  `Each needs its own answer: /s 5 your answer, /s 6 your answer, /s 7 your answer`.
+- A question: `Question 3 from dotfiles:`, the question, one `1. main` line per choice, a blank
+  line, then the line for what the session takes:
+  - choices only, with choices: `To pick a choice: /s 3 1`;
+  - words, with choices: `To pick a choice: /s 3 1, or to answer in words: /s 3 your answer`;
+  - words, no choices: `To answer: /s 3 your answer`;
+  - choices only, no choices: `It offers no choices to pick, so it waits at the Mac. Typed in
+    the session, /text on words would let a text answer it in words.`
+  - a multi-select question reads `To pick one choice (more can be picked at the Mac): /s 3 1`
+    in place of `To pick a choice: /s 3 1`.
+- A batch of one question reads the same. A batch of several questions, in one text:
+  `3 questions from dotfiles:`, then for each, after a blank line, `Question 5:`, the question,
+  its numbered choices and its line as above, and last `Each question needs its own reply.`
 - An approval: `Approval 4 from dotfiles:`, the command exactly as the gateway holds it (no
   Markdown strip: what you approve is what runs), then `To run it once: /s 4 yes` and
-  `To deny it: /s 4 no`.
-- `/s`: one line per session, `Session 1, dotfiles: question 3, approval 4` or
-  `Session 2, notes: nothing waiting`; with none, `No session is switched on for texts.`
-- The fixed lines, in `session_text.py`: help; `That prompt is not open, so nothing was sent.`;
-  `An approval takes yes or no, so nothing was sent.`;
-  `That session is not on the list, so nothing was stopped.`;
-  `The gateway at the Mac could not be reached or refused, so nothing was done.`; and
-  `Done: answered.`, `Done: approved once.`, `Done: denied.`, `Done: stopped.`
+  `To deny it: /s 4 no`, in either mode.
+- `/s`: one line per session, `Session 1, dotfiles (choices only): question 3, approval 4` or
+  `Session 2, notes (choices or words): nothing waiting`; with none,
+  `No session is switched on for texts.`
+- The fixed lines, in `session_text.py`, each one line: help (`Session commands: /s lists them.
+  /s 4 yes or /s 4 no answers approval 4. /s 3 1 picks choice 1 of question 3, and in a session
+  that takes words, /s 3 and your words answers it. /s stop 2 stops session 2.`); `That prompt
+  is not open, so nothing was sent.`; `An approval takes yes or no, so nothing was sent.`;
+  `That session takes only a choice's number, like /s 3 1, so nothing was sent.`; `That
+  question has no choice with that number, so nothing was sent.`; `That question offers no
+  choices and its session takes no words, so it waits at the Mac and nothing was sent.`; `That
+  session is not on the list, so nothing was stopped.`; `The gateway at the Mac could not be
+  reached or refused, so nothing was done.`; and `Done: answered.` (a pick too),
+  `Done: approved once.`, `Done: denied.`, `Done: stopped.`
 
 ## The board
 
@@ -154,7 +196,7 @@ prompt that has closed cannot land on a later one. A gateway restart empties the
 `X-Hermes-Secret` (the Shortcut's secret is a `401` here). The body is one JSON object:
 
 ```json
-{"event": "session_on", "session_id": "<id>", "profile": "<profile name>", "label": "<short label>"}
+{"event": "session_on", "session_id": "<id>", "profile": "<profile name>", "label": "<short label>", "answers": "choices"}
 {"event": "session_off", "session_id": "<id>"}
 {"event": "prompt_opened", "session_id": "<id>", "request_id": "<id>", "kind": "question", "text": "<redacted question>"}
 {"event": "prompt_opened", "session_id": "<id>", "request_id": "<id>", "kind": "approval", "text": "<redacted command>"}
@@ -162,9 +204,14 @@ prompt that has closed cannot land on a later one. A gateway restart empties the
 ```
 
 `profile` is the Hermes profile that runs the session (`default` for the root profile), and
-`request_id` is the poster's own id for the prompt. A blank `label` is taken (the texts then
-say "a session"); extra fields are ignored. Every status is in
-[http-api.md](http-api.md#session-events). Nothing of an event is logged but its kind.
+`request_id` is the poster's own id for the prompt. `answers` is the session's answer mode,
+`choices` (`/text on`) or `words` (`/text on words`); a `session_on` without it is `choices`,
+any other value is a `400` that changes nothing, and a `session_on` for a session already on
+takes the new mode and keeps its number and its open prompts. A blank `label` is taken (the
+texts then say "a session"); extra fields are ignored. Every status is in
+[http-api.md](http-api.md#session-events). Nothing of an event is logged but its kind. A
+session's label, profile, id and answer mode are the poster's word, as the asking plugin posts
+them.
 
 A `prompt_opened` event says only that a prompt opened: its `text` must be there, with words,
 but is never texted or kept. The listener attaches to the session through the gateway's client
@@ -211,7 +258,7 @@ still shows that prompt open with the recorded kind; otherwise nothing is sent a
 changes nothing: it has its own number.
 
 A question of a batch is answered with `clarify.lock`, carrying the recorded request id, the
-question's recorded `qid` and your words, and only while the attach still lists that request
+question's recorded `qid` and the answer, and only while the attach still lists that request
 under `open_requests` with that `qid` (`gateway/session_clarify_lock.py`; Hermes lets only a
 viewer attached to the session lock, which the plugin's attach is). Hermes answers `ok`, and
 `Done: answered.` comes back; `expired` (the wait ended first), or a request no longer
@@ -240,6 +287,53 @@ every prompt they hand a plugin,
 `approval/human_input_hooks.py:29-32` at v0.23.6), and a read whose redaction fails texts
 nothing. The asking plugin's posted text plays no part.
 
+### Picking a choice
+
+A pick (`/s 3 2`) is sent as the action `PickChoice` (a pending question: `clarify.respond`) or
+`LockChoice` (a question of a batch: `clarify.lock`), which carries the recorded ids, the
+choice's number and the number of choices the question's text listed, and no string at all. The
+client attaches, finds the recorded question still open as above, and from that same attach
+takes the question's `choices` list as the gateway holds it. When the list is not exactly as
+long as the one texted, holds anything but words, or has no choice with that number, nothing is
+sent and you get the not-open line. Otherwise the answer sent is the choice's own string,
+exactly as listed: never a word of the text, never the redacted copy that was texted, never
+anything kept on the board. For a multi-select question it is a JSON array of that one string.
+
+That is what Hermes's own clients send when a person picks a choice, read at v0.23.1 and
+checked by name at v0.23.6:
+
+- The clarify tool marks the first of two or more choices with `(Recommended)` in `choices` and
+  keeps the bare ones in `choices_offered` (`tools/clarify_tool.py:14`, `:19-25`, `:81-83`);
+  every surface is handed the display copy, its `choices` decorated the same way (`:138-146`).
+  Same lines at v0.23.6.
+- A batch request carries each question's `choices`, not `choices_offered`
+  (`gateway/session_clarify_batch.py:13`, `:26`; `:13`, `:26` at v0.23.6). A pending question's
+  `choices` are the same decorated list, force-redacted when recorded
+  (`gateway/run_turn_runner.py:623`, `gateway/session_pending_controls.py:46-47`; `:702` and
+  `:47-48` at v0.23.6).
+- The TUI locks a picked choice as `activeChoices[n - 1]`, the question's `choices` entry, and
+  a multi-select pick as `JSON.stringify` of the picked entries
+  (`ui-tui/src/components/prompts.tsx:290`, `:344`, `:346`, `:364`, the same at v0.23.6),
+  through `clarify.lock` for a batch or `clarify.respond` for a single pending card
+  (`ui-tui/src/app/useMainApp.ts:905`, `:927-928`; `:909`, `:931-932` at v0.23.6).
+- The classic CLI's batch panel locks `choices[selected]`, and for a multi-select question
+  `json.dumps(selected_choices, ensure_ascii=False)` (`hermes_cli/cli_modal_mixin.py:987`,
+  `:983`; `:1046`, `:1042` at v0.23.6). Hermes's own reading of a typed number on a messaging
+  platform sends the same: `entry.choices[idx]`, or a JSON array of labels
+  (`tools/clarify_gateway.py:203`, `:223`, `:230`; `approval/clarify_gateway.py:202`, `:222`,
+  `:229` at v0.23.6).
+- Hermes strips the `(Recommended)` label from a locked answer, reads a multi-select answer as
+  a JSON array (or one string as a list of one), and maps a picked display copy back to its own
+  raw choice by position (`tools/clarify_tool.py:36-47`, `:95-112`; the same lines at v0.23.6).
+  A test runs Hermes's own `_normalize_questions` and `_result` on the plugin's pick and reads
+  back the raw choice.
+
+So a multi-select question can be answered by text with one choice, and its text says so;
+picking several takes the Mac. One gap is Hermes's, not the plugin's: a pending question's
+`choices` are force-redacted when recorded, so for a choice holding a secret while the
+profile's redaction is off, the pick sends the redacted label, as an attached TUI would, and
+the session reads that label rather than its raw choice.
+
 ## What is not proven
 
 Read in Hermes's source (v0.23.1 here, v0.23.6 upstream) and tested against a stand-in
@@ -260,6 +354,11 @@ gateway, never run against a real one:
 - that a clarify call with several questions on a surface that asks them one at a time
   (pending controls, not a batch) has only its first question on the gateway when the event
   arrives: only that one is texted;
+- that a pick from a pending card reaches a real session with `clarify.respond`, or a
+  multi-select pick (a batch question's pick did: see below), and that the choice a pick
+  names is the one listed at that place on the card at the Mac;
+- that `/text on words` and `/text on` typed again in a real session reach the listener and
+  change its mode while a question is open;
 - the `imessage-questions` half: that `/text` reaches a session the gateway hosts with the
   session's id (read in Hermes's source, never typed in a real session), that Hermes fires
   the human-input hooks for every prompt such a session opens, with that same id, and that
@@ -283,3 +382,9 @@ on one question with two choices. The plugin's read found the question under
 word and Hermes answered `ok`. Zack, at the Mac: the card closed on its own, the session
 said he had picked that word, and he noticed no flicker when the script attached. The
 script printed counts and an outcome word, never the question.
+
+That evening, with the pick built, the same script picked choice 2 of a third throwaway
+session's two-choice question through the plugin's own pick (`LockChoice`). Hermes answered
+`ok`, the card closed on its own, and the session named one of its two choices as his
+answer. Which of the two was listed second on the card he could not say, and the script
+prints no choice.

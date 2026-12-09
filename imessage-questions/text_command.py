@@ -2,9 +2,11 @@
 
 Typed in a session at the Mac, never by text: the texting profile does not run this plugin,
 and a text's slash command other than its five reaches its model as words. `/text on` tells
-the listener and switches the session on only when the listener took it; `/text off` switches
-it off whatever the listener answers. A reply names the state and the listener's status, and
-nothing else: never the session, its label or the secret.
+the listener and switches the session on only when the listener took it, for choices only: a
+text may pick one of a question's choices and send no words. `/text on words` does the same
+and lets a text answer in words too. Either typed again replaces the other. `/text off`
+switches the session off whatever the listener answers. A reply names the state and the
+listener's status, and nothing else: never the session, its label or the secret.
 """
 
 from __future__ import annotations
@@ -14,13 +16,13 @@ from collections.abc import Callable
 from http import HTTPStatus
 
 from . import listener_client
-from .session_events import session_off, session_on
+from .session_events import ANSWERS_CHOICES, ANSWERS_WORDS, session_off, session_on
 from .settings import AskingSettings, SettingsRefusedError
 from .switched_on import SwitchedOnSessions
 
 ARGUMENT_OFF = "off"
-ARGUMENT_ON = "on"
-ARGUMENT_STATE = ""
+# What follows `/text`, word by word, -> the answer mode it switches the session on with.
+ARGUMENTS_ON = {("on",): ANSWERS_CHOICES, ("on", "words"): ANSWERS_WORDS}
 LOG_PREFIX = "[imessage_questions]"
 # Hermes's platform value for a session its gateway hosts: the CLI, the TUI and Desktop. The
 # listener attaches to a session through that gateway, so no other session is switched on.
@@ -33,14 +35,18 @@ REPLY_OFF_ANSWERED = "Texts are off for this session (the listener answered {sta
 REPLY_OFF_NOT_TOLD = ("Texts are off for this session (the listener was not told: this profile's "
                       "imessage-questions settings were refused).")
 REPLY_OFF_UNREACHABLE = "Texts are off for this session (the listener could not be reached)."
-REPLY_ON = "Texts are on for this session."
+REPLY_ON = {
+    ANSWERS_CHOICES: "Texts are on for this session: a text can pick one of a question's choices, never send words.",
+    ANSWERS_WORDS: "Texts are on for this session: a text can pick one of a question's choices or answer in words.",
+}
 REPLY_STAYS_OFF_ANSWERED = "Texts stay off for this session: the listener answered {status}."
 REPLY_STAYS_OFF_CONTROL_OFF = ("Texts stay off for this session: session control is off in the texting profile "
                                "(the listener answered 404).")
 REPLY_STAYS_OFF_SETTINGS = ("Texts stay off for this session: this profile's imessage-questions settings were "
                             "refused, and the log says why.")
 REPLY_STAYS_OFF_UNREACHABLE = "Texts stay off for this session: the listener could not be reached."
-REPLY_USAGE = "Type /text on, /text off, or /text alone for this session's state."
+REPLY_USAGE = ("Type /text on (a text picks a choice), /text on words (or answers in words), /text off, or /text alone "
+               "for this session's state.")
 
 logger = logging.getLogger(__name__)
 
@@ -69,19 +75,20 @@ class TextCommand:
 
     def handle(self, raw_args: str, *, session_id: str = "", platform: str = "") -> str:
         """Run `/text <raw_args>` for the session *session_id*, and return the one line to show."""
-        argument = raw_args.strip().lower()
-        if argument == ARGUMENT_STATE:
-            return REPLY_ON if self._switched_on.settings_for(session_id) is not None else REPLY_OFF
-        if argument not in (ARGUMENT_ON, ARGUMENT_OFF):
+        words = tuple(raw_args.lower().split())
+        if not words:
+            answers = self._switched_on.answers_for(session_id)
+            return REPLY_ON[answers] if answers is not None else REPLY_OFF
+        if words != (ARGUMENT_OFF,) and words not in ARGUMENTS_ON:
             return REPLY_USAGE
         if not session_id:
             return REPLY_NO_SESSION
-        if argument == ARGUMENT_OFF:
+        if words == (ARGUMENT_OFF,):
             return self._switch_off(session_id)
-        return self._switch_on(session_id, platform)
+        return self._switch_on(session_id, platform, ARGUMENTS_ON[words])
 
-    def _switch_on(self, session_id: str, platform: str) -> str:
-        """Tell the listener, and switch the session on only if it answered 202."""
+    def _switch_on(self, session_id: str, platform: str, answers: str) -> str:
+        """Tell the listener the session and its answer mode, and switch it on only if it answered 202."""
         if platform != PLATFORM_AT_THE_MAC:
             return REPLY_NOT_AT_THE_MAC
         self._switched_on.switch_off(session_id)  # anything but a 202 below leaves it off
@@ -92,7 +99,7 @@ class TextCommand:
             return REPLY_STAYS_OFF_SETTINGS
         label = self._session_label() or platform
         try:
-            status = self._post_event(settings, session_on(session_id, self._profile_name(), label))
+            status = self._post_event(settings, session_on(session_id, self._profile_name(), label, answers))
         except listener_client.ListenerUnreachableError as error:
             logger.warning(f"{LOG_PREFIX} a session was not switched on: {error}")
             return REPLY_STAYS_OFF_UNREACHABLE
@@ -101,9 +108,9 @@ class TextCommand:
             if status == HTTPStatus.NOT_FOUND:
                 return REPLY_STAYS_OFF_CONTROL_OFF
             return REPLY_STAYS_OFF_ANSWERED.format(status=status)
-        self._switched_on.switch_on(session_id, settings)
-        logger.info(f"{LOG_PREFIX} a session was switched on for texts")
-        return REPLY_ON
+        self._switched_on.switch_on(session_id, settings, answers)
+        logger.info(f"{LOG_PREFIX} a session was switched on for texts ({answers})")
+        return REPLY_ON[answers]
 
     def _switch_off(self, session_id: str) -> str:
         """Switch the session off first, then tell the listener that held it (or the saved one)."""

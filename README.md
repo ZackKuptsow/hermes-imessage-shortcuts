@@ -192,15 +192,20 @@ settings `host` and `port` follow the listener's if you moved it off `127.0.0.1:
 
 ### Answering a session by text (off by default)
 
-With `IMESSAGE_SHORTCUTS_SESSION_CONTROL=on` beside the question secret in the texting
-profile, type `/text on` in a session at the Mac (the CLI, the TUI or Desktop) to switch it
-on. Its question or approval request is then texted at once with a number (several questions
-asked together come in one text, each with its own number), and a reply such as
-`/s 3 use main`, `/s 4 yes` or `/s stop 2` answers it, approves it once, denies it or stops
-the session, without either model seeing the text. `/text off` switches it off, and a session
+With `IMESSAGE_SHORTCUTS_SESSION_CONTROL=on` beside the question secret in the texting profile,
+type `/text on` in a session at the Mac (the CLI, the TUI or Desktop) to switch it on. Its
+question or approval request is then texted at once with a number (several questions asked
+together come in one text, each with its own number), with a question's choices numbered, and a
+reply such as `/s 3 2`, `/s 4 yes` or `/s stop 2` picks the question's second choice, approves
+the command once, denies it or stops the session, without either model seeing the text. A text
+picks only from the choices the session offered: the choice's own words are read from the
+session, never taken from the text, and a question that offered none waits at the Mac. Only a
+session switched on with `/text on words`, typed at the Mac, also takes an answer in words,
+such as `/s 3 use main`; no text can change which. `/text off` switches it off, and a session
 never switched on keeps everything above: its question is texted after the delay, and a reply
 by text never reaches it. It has not yet run end to end: its gateway client has read and
-answered one throwaway session's question from a script, with Zack at the Mac.
+answered throwaway sessions' questions from a script, once with a word and once with a pick,
+with Zack at the Mac.
 [docs/session-commands.md](docs/session-commands.md) has the commands, the replies `/text`
 gives, what a text cannot do, and what is not proven.
 

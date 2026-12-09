@@ -372,6 +372,35 @@ class StandInGatewayTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.outcome, client_module.Outcome.NOT_OPEN)
         self.assertEqual(gateway.methods(), ["session.resume", "clarify.lock"])
 
+    # --- a pick: the gateway's own choice string, from the same attach ----------------------
+
+    async def test_a_pick_locks_the_gateways_own_choice_string_through_hermess_own_client(self):
+        gateway = await self.start_gateway([])
+        questions = [{"qid": "q0", "question": "Which branch?", "choices": ["main (Recommended)", "staging"],
+                      "multi_select": False}]
+        gateway.ask("srq-0123456789ab", "clarify", questions)
+        result = await self.act(client_module.LockChoice(request_id="srq-0123456789ab", question_id="q0", choice=1,
+                                                         choice_count=2))
+        self.assertEqual(result.outcome, client_module.Outcome.DONE)
+        self.assertEqual(gateway.requests, [
+            ("session.resume", {"session_id": SESSION_ID, "omit_messages": True}),
+            ("clarify.lock", {"request_id": "srq-0123456789ab", "question_id": "q0", "answer": "main (Recommended)"})])
+        self.assertEqual(gateway.settled, {"srq-0123456789ab": {"answers": {"q0": "main (Recommended)"},
+                                                                "outcome": "submitted"}})
+
+    async def test_a_pick_answers_a_pending_question_with_its_own_choice_string(self):
+        gateway = await self.start_gateway([clarify_prompt(choices=["main", "staging"])])
+        result = await self.act(client_module.PickChoice(prompt_id="clarify-1", choice=2, choice_count=2))
+        self.assertEqual(result.outcome, client_module.Outcome.DONE)
+        self.assertEqual(gateway.requests[-1], ("clarify.respond", {
+            "session_id": SESSION_ID, "execution_generation": 2, "prompt_id": "clarify-1", "answer": "staging"}))
+
+    async def test_a_pick_whose_choices_changed_sends_nothing_past_the_attach(self):
+        gateway = await self.start_gateway([clarify_prompt(choices=["main", "staging", "release"])])
+        result = await self.act(client_module.PickChoice(prompt_id="clarify-1", choice=2, choice_count=2))
+        self.assertEqual(result.outcome, client_module.Outcome.NOT_OPEN)
+        self.assertEqual(gateway.methods(), ["session.resume"])
+
     async def test_sudo_and_secret_requests_are_never_read_or_answered(self):
         gateway = await self.start_gateway([])
         gateway.ask("srq-aaaaaaaaaaaa", "sudo", prompt="Password:")
@@ -401,6 +430,49 @@ class StandInGatewayTest(unittest.IsolatedAsyncioTestCase):
         result = await self.act(client_module.AnswerQuestion(prompt_id="clarify-1", words=ANSWER), profile="../escape")
         self.assertEqual(result.outcome, client_module.Outcome.FAILED)
         self.assertEqual((gateway.ticket_requests, gateway.requests), ([], []))
+
+
+@NEEDS_HERMES
+class HermesPickTest(unittest.TestCase):
+    """What a pick sends is what Hermes's own clients send for one, and Hermes maps it back to its raw choice."""
+
+    def setUp(self):
+        home = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, home, ignore_errors=True)
+        environment = mock.patch.dict(os.environ, {"HERMES_HOME": str(home)})
+        environment.start()
+        self.addCleanup(environment.stop)
+        for target in ("hermes_cli.profiles.get_profile_dir", "hermes_cli.gateway_runtime.ensure_gateway_runtime"):
+            refused = mock.patch(target, side_effect=AssertionError(f"{target} must not run in this suite"))
+            refused.start()
+            self.addCleanup(refused.stop)
+
+    def test_hermess_clients_send_the_choice_string_from_choices_and_one_json_array_for_several(self):
+        cli = HermesNamesTest.source("hermes_cli.cli_modal_mixin")
+        self.assertIn('self._clarify_batch_lock(state, choices[selected], meta={"kind": "choice"})', cli)
+        self.assertIn("json.dumps(selected_choices, ensure_ascii=False)", cli)
+        typed = next(source for source in (HermesNamesTest.source(name, missing="") for name in
+                                           ("approval.clarify_gateway", "tools.clarify_gateway"))
+                     if "def _coerce_text_response_detailed(" in source)
+        self.assertIn("coerced = entry.choices[idx] if 0 <= idx < len(entry.choices)", typed)
+        self.assertIn("return json.dumps(selected, ensure_ascii=False) if selected else None", typed)
+        clarify = HermesNamesTest.source("tools.clarify_tool")
+        self.assertIn('"choices": mark_recommended(list(offered)) if offered else None', clarify)
+
+    def test_hermes_maps_a_picked_choice_string_back_to_its_raw_choice(self):
+        from tools.clarify_tool import _normalize_questions, _result
+
+        normalized, error = _normalize_questions([
+            {"question": "Which branch?", "choices": ["main", "staging"]},
+            {"question": "Which checks?", "choices": ["lint", "tests"], "multi_select": True}])
+        self.assertIsNone(error)
+        first = {"choices": normalized[0]["choices"], "multi_select": False}
+        second = {"choices": normalized[1]["choices"], "multi_select": True}
+        answers = {"q0": client_module.picked_choice(first, 1, 2), "q1": client_module.picked_choice(second, 2, 2)}
+        self.assertEqual(answers, {"q0": "main (Recommended)", "q1": '["tests"]'})
+        responses = json.loads(_result(normalized, {"answers": answers, "outcome": "submitted"}))["responses"]
+        self.assertEqual([(response["status"], response["user_response"]) for response in responses],
+                         [("answered", "main"), ("answered", ["tests"])])
 
 
 @NEEDS_HERMES

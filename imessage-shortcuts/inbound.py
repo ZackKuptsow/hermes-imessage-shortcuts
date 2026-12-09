@@ -19,8 +19,10 @@ import json
 from dataclasses import dataclass
 from datetime import datetime
 
-from .session_board import PromptKind
+from .session_board import AnswerMode, PromptKind
 
+# A `session_on`'s optional field: what a text may answer the session's questions with.
+ANSWERS_FIELD = "answers"
 FIELD_NAMES = ("sender", "sent_at", "text")
 MAXIMUM_BODY_BYTES = 65_536
 QUESTION_FIELD_NAMES = ("question", "session")
@@ -154,11 +156,12 @@ def parse_question_request(raw: bytes) -> QuestionRequest:
 
 @dataclass(frozen=True)
 class SessionOn:
-    """A session switched on at the Mac: its id, the profile that runs it, and a short label."""
+    """A session switched on at the Mac: its id, its profile, a short label, and what a text may answer with."""
 
     session_id: str
     profile: str
     label: str
+    answers: AnswerMode = AnswerMode.CHOICES
 
 
 @dataclass(frozen=True)
@@ -214,16 +217,34 @@ def has_unsendable_character(value: str) -> bool:
     return "\x00" in value
 
 
+def read_answer_mode(raw: bytes) -> AnswerMode:
+    """A `session_on` body's `answers`: CHOICES when the field is absent.
+
+    Raises:
+        MalformedMessageError: the field is there and is not exactly `choices` or `words`.
+            The message names the field, never its value.
+    """
+    value = json.loads(raw.decode("utf-8")).get(ANSWERS_FIELD, AnswerMode.CHOICES.value)
+    if not isinstance(value, str):
+        raise MalformedMessageError(f"the field {ANSWERS_FIELD!r} is not a string")
+    try:
+        return AnswerMode(value)
+    except ValueError as error:
+        raise MalformedMessageError(f"the field {ANSWERS_FIELD!r} is neither 'choices' nor 'words'") from error
+
+
 def parse_session_event(raw: bytes) -> SessionEvent:
     """Read one of the four session events out of a body, refusing anything else.
 
-    A blank label is taken: the texts then name the session as "a session".
+    A blank label is taken: the texts then name the session as "a session". A `session_on`
+    with no `answers` takes choices only (`read_answer_mode`).
 
     Raises:
         MalformedMessageError: the body is not an object (`read_string_fields`), its `event`
             is not one of the four, a field the event takes is missing or not a string, an
             id or the profile is empty, the prompt's text holds no words, the kind is
-            neither `question` nor `approval`, or any field holds a NUL or a lone surrogate.
+            neither `question` nor `approval`, a `session_on`'s `answers` is there and is
+            neither `choices` nor `words`, or any field holds a NUL or a lone surrogate.
             The message names the field, never its value.
     """
     event = read_string_fields(raw, ("event",))["event"]
@@ -242,4 +263,6 @@ def parse_session_event(raw: bytes) -> SessionEvent:
             fields["kind"] = PromptKind(values["kind"])
         except ValueError as error:
             raise MalformedMessageError("the field 'kind' is neither 'question' nor 'approval'") from error
+    if event_type is SessionOn:
+        fields[ANSWERS_FIELD] = read_answer_mode(raw)
     return event_type(**fields)

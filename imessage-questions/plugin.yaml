@@ -10,7 +10,8 @@ description: >
   address, which texts it to the first handle on that plugin's allow list, saying to answer
   at the Mac. A session you switch on with /text on (off by default, and only with session
   control on in the texting profile) has its questions and approvals posted at once, and a
-  /s reply by text can answer them; see docs/session-commands.md.
+  /s reply by text can pick a question's choice or answer an approval (/text on words also
+  lets it answer a question in words); see docs/session-commands.md.
 author: Zack Kuptsow
 provides_hooks:
   - on_human_input_request

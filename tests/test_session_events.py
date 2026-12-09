@@ -37,6 +37,23 @@ class ParseSessionEventTest(unittest.TestCase):
         self.assertEqual(inbound.parse_session_event(body("prompt_closed")),
                          inbound.PromptClosed(session_id="local-one", request_id="request-a"))
 
+    def test_a_session_on_with_no_answers_field_takes_choices_only(self):
+        self.assertIs(inbound.parse_session_event(body("session_on")).answers, session_board.AnswerMode.CHOICES)
+
+    def test_a_session_on_names_choices_or_words_and_nothing_else(self):
+        self.assertIs(inbound.parse_session_event(body("session_on", answers="choices")).answers,
+                      session_board.AnswerMode.CHOICES)
+        self.assertIs(inbound.parse_session_event(body("session_on", answers="words")).answers,
+                      session_board.AnswerMode.WORDS)
+        for value in ("Words", "free", "", " words", None, 1, True, ["words"]):
+            with self.subTest(value=value), self.assertRaises(inbound.MalformedMessageError) as refused:
+                inbound.parse_session_event(body("session_on", answers=value))
+            self.assertIn("'answers'", str(refused.exception))
+
+    def test_the_answers_field_of_any_other_event_is_ignored(self):
+        self.assertEqual(inbound.parse_session_event(body("session_off", answers="anything")),
+                         inbound.SessionOff(session_id="local-one"))
+
     def test_a_blank_label_is_taken_and_extra_fields_are_ignored(self):
         self.assertEqual(inbound.parse_session_event(body("session_on", label="", extra="ignored")).label, "")
 

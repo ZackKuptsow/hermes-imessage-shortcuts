@@ -38,7 +38,8 @@ class RecordingAct:
 class SessionControlTest(unittest.TestCase):
     def setUp(self):
         self.board = session_board.SessionBoard()
-        self.board.switch_on("local-one", "default", "dotfiles")
+        # A session switched on with `/text on words`: words go as typed (choices-only: test_session_picks.py).
+        self.board.switch_on("local-one", "default", "dotfiles", session_board.AnswerMode.WORDS)
         self.board.switch_on("local-two", "coder", "notes")
         self.question = self.board.open_prompt("local-one", "request-a", QUESTION, "Which branch?",
                                                prompt_id="clarify-a")
@@ -52,7 +53,8 @@ class SessionControlTest(unittest.TestCase):
 
     def test_slash_s_lists_the_board_and_reaches_no_gateway(self):
         reply = self.answer("/s")
-        self.assertEqual(reply.text, "Session 1, dotfiles: question 1\nSession 2, notes: approval 2")
+        self.assertEqual(reply.text, "Session 1, dotfiles (choices or words): question 1\n"
+                                     "Session 2, notes (choices only): approval 2")
         self.assertEqual(reply.outcome, "listed")
         self.assertEqual(self.act.calls, [])
 
@@ -78,7 +80,8 @@ class SessionControlTest(unittest.TestCase):
     # --- a batch question is locked, by its request id and its own qid -----------------------
 
     def open_batch(self) -> tuple:
-        questions = [SimpleNamespace(prompt_id="srq-0123456789ab", text=text, choices=(), question_id=qid)
+        questions = [SimpleNamespace(prompt_id="srq-0123456789ab", text=text, choices=(), question_id=qid,
+                                     multi_select=False)
                      for qid, text in (("q0", "Which branch?"), ("q1", "Which file?"), ("q2", "Tests first?"))]
         return self.board.open_prompts("local-one", "request-c", QUESTION, questions)
 

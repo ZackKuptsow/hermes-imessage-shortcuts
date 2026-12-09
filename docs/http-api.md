@@ -69,14 +69,20 @@ and checks no toolsets, and nothing of the question reaches the texting profile'
 board of switched-on sessions and their open prompts
 ([session-commands.md](session-commands.md#the-events) has the bodies). The route exists only
 while the texting profile's `IMESSAGE_SHORTCUTS_SESSION_CONTROL` is on, which the listener
-allows only beside a question secret; otherwise it answers `404`. It takes the question
-secret alone, as the question route does.
+allows only beside a question secret; otherwise it answers `404`. It takes the question secret
+alone, as the question route does.
+
+`session_on` may carry `answers`, the session's answer mode as typed at the Mac: `choices`
+(`/text on`: a text may only pick one of a question's choices) or `words` (`/text on words`:
+words too). A `session_on` without it is `choices`. A `session_on` for a session already on
+takes the new mode, label and profile and keeps its number and its open prompts.
 
 The same checks come first (`403` off the loopback address, `503` while the platform is not
-serving, `401` without the question secret), then `400` for a body that is not one of the
-four events: an unknown `event` or `kind`, a field missing or not a string, an empty id or
-profile, a prompt whose text holds no words, or any field holding a NUL or a lone surrogate.
-Then:
+serving, `401` without the question secret), then `400` for a body that is not one of the four
+events: an unknown `event` or `kind`, a field missing or not a string, an empty id or profile,
+a prompt whose text holds no words, a `session_on` whose `answers` is there and is not exactly
+`choices` or `words` (the board is then left as it was), or any field holding a NUL or a lone
+surrogate. Then:
 
 - `202`: taken. For `prompt_opened` it also means the prompt's text went out, to the first
   handle on the allow list, with imsg reporting `sent`. That text holds the words the

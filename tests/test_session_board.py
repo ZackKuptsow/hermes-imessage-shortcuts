@@ -40,6 +40,21 @@ class BoardTest(unittest.TestCase):
         self.assertEqual(again.number, first.number)
         self.assertEqual(self.board.sessions(), (again,))
 
+    def test_a_session_switched_on_with_no_mode_takes_choices_only(self):
+        self.assertIs(self.switch_on().answers, session_board.AnswerMode.CHOICES)
+
+    def test_switching_on_again_takes_the_new_mode_and_keeps_the_number_and_the_open_prompts(self):
+        first = self.board.switch_on("local-one", "default", "dotfiles", session_board.AnswerMode.WORDS)
+        prompt = self.board.open_prompt("local-one", "request-a", QUESTION, "Which?", prompt_id="clarify-1")
+        narrowed = self.board.switch_on("local-one", "default", "dotfiles", session_board.AnswerMode.CHOICES)
+        self.assertEqual((first.answers, narrowed.answers),
+                         (session_board.AnswerMode.WORDS, session_board.AnswerMode.CHOICES))
+        self.assertEqual(narrowed.number, first.number)
+        self.assertEqual(self.board.session_for("local-one"), narrowed)
+        self.assertEqual(self.board.prompts_of("local-one"), (prompt,))
+        widened = self.board.switch_on("local-one", "default", "dotfiles", session_board.AnswerMode.WORDS)
+        self.assertEqual((widened.number, widened.answers), (first.number, session_board.AnswerMode.WORDS))
+
     def test_session_numbers_are_not_reused_after_a_session_is_switched_off(self):
         self.switch_on("local-one")
         self.board.switch_off("local-one")
@@ -173,7 +188,14 @@ class BoardTest(unittest.TestCase):
 
     def batch(self, count: int, request_id: str = "srq-0123456789ab") -> list[SimpleNamespace]:
         return [SimpleNamespace(prompt_id=request_id, text=f"Question {index}?", choices=("a", "b") if index else (),
-                                question_id=f"q{index}") for index in range(count)]
+                                question_id=f"q{index}", multi_select=index == 2) for index in range(count)]
+
+    def test_a_question_keeps_whether_it_takes_several_choices(self):
+        self.switch_on("local-one")
+        opened = self.board.open_prompts("local-one", "request-a", QUESTION, self.batch(3))
+        self.assertEqual([prompt.multi_select for prompt in opened], [False, False, True])
+        alone = self.board.open_prompt("local-one", "request-b", QUESTION, "Which?", prompt_id="clarify-1")
+        self.assertIs(alone.multi_select, False)
 
     def test_a_batch_opens_one_number_per_question_bound_to_its_request_and_qid(self):
         self.switch_on("local-one")

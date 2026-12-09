@@ -21,6 +21,10 @@ LOCAL = "local"  # Hermes's platform value for a session the gateway hosts (CLI,
 PROFILE = "coder"
 SECRET = "q" * 40
 SESSION_ID = "local-0123456789abcdef"
+ON_CHOICES = "Texts are on for this session: a text can pick one of a question's choices, never send words."
+ON_WORDS = "Texts are on for this session: a text can pick one of a question's choices or answer in words."
+USAGE = ("Type /text on (a text picks a choice), /text on words (or answers in words), /text off, or /text alone "
+         "for this session's state.")
 
 
 def saved(**values: object) -> Callable[[str, object], object]:
@@ -62,10 +66,43 @@ class TextCommandTest(unittest.TestCase):
     def test_on_posts_the_session_with_its_profile_and_label_and_a_202_switches_it_on(self):
         reply = self.text("on")
         ((settings, event),) = self.post.posted
-        self.assertEqual(event, {"event": "session_on", "session_id": SESSION_ID, "profile": PROFILE, "label": LABEL})
+        self.assertEqual(event, {"event": "session_on", "session_id": SESSION_ID, "profile": PROFILE, "label": LABEL,
+                                 "answers": "choices"})
         self.assertEqual((settings.port, settings.secret), (9000, SECRET))
-        self.assertEqual(reply, "Texts are on for this session.")
+        self.assertEqual(reply, ON_CHOICES)
         self.assertIsNotNone(self.switched_on.settings_for(SESSION_ID))
+        self.assertEqual(self.switched_on.answers_for(SESSION_ID), "choices")
+
+    def test_on_words_posts_the_words_mode_and_a_202_switches_it_on_with_words(self):
+        reply = self.text("on words")
+        ((_, event),) = self.post.posted
+        self.assertEqual(event, {"event": "session_on", "session_id": SESSION_ID, "profile": PROFILE, "label": LABEL,
+                                 "answers": "words"})
+        self.assertEqual(reply, ON_WORDS)
+        self.assertEqual(self.switched_on.answers_for(SESSION_ID), "words")
+
+    def test_either_typed_again_replaces_the_other(self):
+        self.assertEqual(self.text("on words"), ON_WORDS)
+        self.assertEqual(self.text("on"), ON_CHOICES)
+        self.assertEqual(self.switched_on.answers_for(SESSION_ID), "choices")
+        self.assertEqual(self.text(""), ON_CHOICES)
+        self.assertEqual(self.text("ON  Words "), ON_WORDS)
+        self.assertEqual(self.text(""), ON_WORDS)
+        self.assertEqual([event["answers"] for _, event in self.post.posted], ["words", "choices", "words"])
+
+    def test_on_words_is_refused_as_on_is_and_leaves_the_session_off(self):
+        self.post.answer = 409
+        with self.assertLogs("imessage_questions", level="WARNING"):
+            self.assertEqual(self.text("on words"), "Texts stay off for this session: the listener answered 409.")
+        self.assertEqual((self.switched_on.settings_for(SESSION_ID), self.switched_on.answers_for(SESSION_ID)),
+                         (None, None))
+        self.post.answer = 202
+        self.text("on words")
+        self.post.answer = 503
+        with self.assertLogs("imessage_questions", level="WARNING"):
+            self.text("on")
+        self.assertIsNone(self.switched_on.answers_for(SESSION_ID))
+        self.assertEqual(self.text(""), "Texts are off for this session.")
 
     def test_any_other_answer_leaves_the_session_off_and_the_reply_names_the_status(self):
         for status in (204, 400, 401, 403, 409, 502, 503, 307):
@@ -102,14 +139,15 @@ class TextCommandTest(unittest.TestCase):
 
     def test_only_a_session_the_gateway_hosts_can_be_switched_on(self):
         for platform in ("telegram", "cli", "imessage_shortcuts", ""):
-            with self.subTest(platform=platform):
-                reply = self.text("on", platform=platform)
-            self.assertEqual(reply, "Texts stay off: only a session at the Mac (CLI, TUI or Desktop) can be "
-                                    "switched on.")
+            for arguments in ("on", "on words"):
+                with self.subTest(platform=platform, arguments=arguments):
+                    reply = self.text(arguments, platform=platform)
+                self.assertEqual(reply, "Texts stay off: only a session at the Mac (CLI, TUI or Desktop) can be "
+                                        "switched on.")
         self.assertEqual((self.post.posted, self.switched_on.settings_for(SESSION_ID)), ([], None))
 
     def test_without_a_session_nothing_is_posted(self):
-        for arguments in ("on", "off"):
+        for arguments in ("on", "on words", "off"):
             with self.subTest(arguments=arguments):
                 self.assertEqual(self.text(arguments, session_id=""),
                                  "Texts stay off: Hermes did not say which session this is.")
@@ -160,20 +198,20 @@ class TextCommandTest(unittest.TestCase):
     def test_the_command_alone_says_whether_texts_are_on_and_posts_nothing(self):
         self.assertEqual(self.text(""), "Texts are off for this session.")
         self.text("on")
-        self.assertEqual(self.text("  "), "Texts are on for this session.")
+        self.assertEqual(self.text("  "), ON_CHOICES)
         self.assertEqual(self.text("", session_id="local-another"), "Texts are off for this session.")
         self.assertEqual(len(self.post.posted), 1)
 
     def test_the_word_is_read_without_case_or_surrounding_space(self):
-        self.assertEqual(self.text("  ON \n"), "Texts are on for this session.")
+        self.assertEqual(self.text("  ON \n"), ON_CHOICES)
         self.text(" Off")
         self.assertIsNone(self.switched_on.settings_for(SESSION_ID))
 
     def test_anything_else_gets_the_usage_line_and_changes_nothing(self):
-        for arguments in ("yes", "on now", "of", "/text on", "status"):
+        for arguments in ("yes", "on now", "of", "/text on", "status", "words", "on word", "on words now", "off words",
+                          "on choices", "onwords"):
             with self.subTest(arguments=arguments):
-                self.assertEqual(self.text(arguments), "Type /text on, /text off, or /text alone for this "
-                                                       "session's state.")
+                self.assertEqual(self.text(arguments), USAGE)
         self.assertEqual((self.post.posted, self.switched_on.settings_for(SESSION_ID)), ([], None))
 
     def test_a_session_with_no_folder_is_labelled_by_where_it_runs(self):
@@ -183,7 +221,7 @@ class TextCommandTest(unittest.TestCase):
 
     def test_replies_and_logs_never_name_the_session_its_label_or_the_secret(self):
         with self.assertLogs("imessage_questions", level="DEBUG") as logged:
-            replies = [self.text("on")]
+            replies = [self.text("on"), self.text("on words")]
             self.post.answer = 409
             replies.append(self.text("on"))
             self.post.answer = listener_client.ListenerUnreachableError("the listener could not be reached (URLError)")
@@ -203,6 +241,14 @@ class SwitchedOnSessionsTest(unittest.TestCase):
         self.sessions.switch_on(SESSION_ID, self.settings)
         self.assertIs(self.sessions.settings_for(SESSION_ID), self.settings)
         self.assertIsNone(self.sessions.settings_for("local-another"))
+
+    def test_a_session_keeps_its_answer_mode_choices_unless_switched_on_with_words(self):
+        self.sessions.switch_on(SESSION_ID, self.settings)
+        self.sessions.switch_on("local-another", self.settings, "words")
+        self.assertEqual((self.sessions.answers_for(SESSION_ID), self.sessions.answers_for("local-another")),
+                         ("choices", "words"))
+        self.sessions.switch_off("local-another")
+        self.assertIsNone(self.sessions.answers_for("local-another"))
 
     def test_an_empty_session_id_is_never_switched_on(self):
         self.sessions.switch_on("", self.settings)
