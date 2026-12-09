@@ -29,11 +29,16 @@ local LLMs.
   Full Disk Access or your message history.
 - **Locked to you.** An allow list of senders, a shared secret, and a listener that answers only
   on the loopback address. Any one of them stops a stranger.
-- **A text can only do so much.** Each text reaches two toolsets, messaging and memory. A terminal,
-  a browser or a file tool is never on the other end of a text.
+- **A text can only do so much.** Each text reaches two toolsets, messaging and memory. As
+  installed, a terminal, a browser or a file tool is never on the other end of a text. Only if
+  you turn on [answering a session by text](#answering-a-session-by-text-off-by-default) can a
+  text reach a session you switched on at the Mac, which has tools of its own, and then only to
+  answer its question, approve one command once or stop it.
 - **Questions find you.** A session in another profile (your coding agent) that stops to ask
-  something has the question texted to you when nobody answers it at the Mac. It goes out
-  only: you answer at the Mac, and a reply by text never reaches that session.
+  something has the question texted to you when nobody answers it at the Mac. As installed it
+  goes out only: you answer at the Mac, and a reply by text never reaches that session. The one
+  exception is a session you switch on at the Mac for
+  [answering by text](#answering-a-session-by-text-off-by-default).
 - **Proven in the runtime.** CI on macOS installs Hermes Agent with its own script and runs the
   suite inside it.
 
@@ -198,14 +203,16 @@ question or approval request is then texted at once with a number (several quest
 together come in one text, each with its own number), with a question's choices numbered, and a
 reply such as `/s 3 2`, `/s 4 yes` or `/s stop 2` picks the question's second choice, approves
 the command once, denies it or stops the session, without either model seeing the text. A text
-picks only from the choices the session offered: the choice's own words are read from the
-session, never taken from the text, and a question that offered none waits at the Mac. Only a
-session switched on with `/text on words`, typed at the Mac, also takes an answer in words,
-such as `/s 3 use main`; no text can change which. `/text off` switches it off, and a session
-never switched on keeps everything above: its question is texted after the delay, and a reply
-by text never reaches it. It has not yet run end to end: its gateway client has read and
-answered throwaway sessions' questions from a script, once with a word and once with a pick,
-with Zack at the Mac.
+approves a command only when Hermes would also let you approve it for the whole session: one
+its guard refused, or any other it allows only as a single run, is texted as approvable only at
+the Mac, and a text can still deny it. A text picks only from the choices the session offered:
+the choice's own words are read from the session, never taken from the text, and a question
+that offered none waits at the Mac. Only a session switched on with `/text on words`, typed at
+the Mac, also takes an answer in words, such as `/s 3 use main`; no text can change which.
+`/text off` switches it off, and a session never switched on keeps everything above: its
+question is texted after the delay, and a reply by text never reaches it. It has not yet run end
+to end: its gateway client has read and answered throwaway sessions' questions from a script,
+once with a word and once with a pick, with Zack at the Mac. No approval has been answered.
 [docs/session-commands.md](docs/session-commands.md) has the commands, the replies `/text`
 gives, what a text cannot do, and what is not proven.
 
@@ -288,10 +295,11 @@ yet. Shortcuts hands over the sender's handle in whatever written form it has; e
 form is accepted, and a contact's name is refused rather than resolved, since imsg resolves a
 name through Contacts and would send to whoever it matched.
 
-A session's question goes out and its answer does not come back by text: a reply to it reaches
-the texting assistant like any other text, which knows nothing of the question. Only questions
-are texted, each with its choices left at the Mac, and two sessions in one folder carry the
-same label.
+As installed, a session's question goes out and its answer does not come back by text: a reply
+to it reaches the texting assistant like any other text, which knows nothing of the question.
+Only questions are texted, each with its choices left at the Mac, and two sessions in one
+folder carry the same label. A session switched on for
+[answering by text](#answering-a-session-by-text-off-by-default) is the exception.
 
 ## License
 

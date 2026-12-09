@@ -75,9 +75,14 @@ What each reply says (one line, naming the state and the listener's status and n
 | `/text` | the line for its mode, as for `/text on` or `/text on words` taken, or `Texts are off for this session.` |
 | anything else | `Type /text on (a text picks a choice), /text on words (or answers in words), /text off, or /text alone for this session's state.` |
 
-`/text on` or `/text on words` typed again posts again; an answer other than `202` then
-switches the session off at the Mac. The listener keeps the mode it last took until it hears
-`session_off` or restarts, so after a narrowing that was not taken, type `/text off`.
+`/text on` or `/text on words` typed again posts again; an answer other than `202`, or none,
+then switches the session off at the Mac and also posts `session_off` for it, as `/text off`
+does and to the listener the session was switched on with (also when this profile's settings
+are refused by then), so a listener that kept the mode it last took (words, after a narrowing
+it did not take) drops the session instead. The reply is still the one for the switch that
+failed. A first `/text on` that fails posts nothing more. A listener that could not be reached
+misses that post too, and holds the session and its mode until it hears `session_off` or
+restarts: type `/text off` once it is back.
 
 While a session is switched on, each question it stops to ask (Hermes's `clarify`) and each
 command it waits to have approved is posted as `prompt_opened` at once, with the text Hermes
@@ -108,8 +113,8 @@ Case does not matter, and a phone's `.`, `!` or `?` after `yes`, `no`, a choice'
 | Text | What it does |
 |---|---|
 | `/s` | lists the switched-on sessions, each with its number, label, answer mode and the prompts it waits on |
-| `/s 4 yes` | approves prompt 4 once, when prompt 4 is an approval |
-| `/s 4 no` | denies prompt 4, when prompt 4 is an approval |
+| `/s 4 yes` | approves prompt 4 once, when prompt 4 is an approval Hermes would also let you approve for the session; one its guard refused, or any other it allows only as a single run, is approved only at the Mac ([An approval only the Mac can approve](#an-approval-only-the-mac-can-approve)) |
+| `/s 4 no` | denies prompt 4, when prompt 4 is an approval, of either kind |
 | `/s 3 2` | picks choice 2 of prompt 3, when prompt 3 is a question whose text listed a choice 2, in either mode |
 | `/s 3 your words` | answers prompt 3 with your words, only in a session switched on with `/text on words` (`yes` and `no` are words there; a bare number is a pick) |
 | `/s stop 2` | stops session 2 of the list (interrupts its current turn) |
@@ -117,28 +122,29 @@ Case does not matter, and a phone's `.`, `!` or `?` after `yes`, `no`, a choice'
 A pick is a bare whole number from 1 to the number of choices the question's text listed. For a
 question of a batch, a second pick or answer while the batch is open replaces the first.
 Anything else beginning `/s` gets one line of help. A prompt number that is not open, a reply
-that does not fit the prompt (words to an approval), a number past a question's choices, words
-to a question in a choices-only session, any reply to a question with no choices in a
-choices-only session, or a session number that is not on the list gets one fixed line, and
-nothing is sent to the session: not even an attach.
+that does not fit the prompt (words to an approval), a yes to an approval only the Mac can
+approve, a number past a question's choices, words to a question in a choices-only session, any
+reply to a question with no choices in a choices-only session, or a session number that is not
+on the list gets one fixed line, and nothing is sent to the session: not even an attach.
 
-What a text cannot do: approve a command "for the session" or "always", send a session a new
-instruction, start a session, switch one on, change what a session takes (choices only or
-words), list or reach a session that is not switched on, or read what a session is doing. The
-texting assistant keeps its two toolsets and its five slash commands; `/s` is handled by the
-plugin and runs no gateway command of its own.
+What a text cannot do: approve a command Hermes's guard refused, approve a command "for the
+session" or "always", send a session a new instruction, start a session, switch one on, change
+what a session takes (choices only or words), list or reach a session that is not switched on,
+or read what a session is doing. The texting assistant keeps its two toolsets and its five
+slash commands; `/s` is handled by the plugin and runs no gateway command of its own.
 
-Why choices by default. Zack's approval mode is `smart`: a guardian model settles a flagged
-command and a person is rarely asked, so whatever a text answers can lead to commands nobody
-approves. Words sent as an answer could redirect a session. A pick can only choose among what
-the session itself offered, and the words sent for it are the session's own, read from the
-session when the pick is sent ([Picking a choice](#picking-a-choice)). Asked on 2026-12-08 what
-a text may answer a session's question with, Zack chose: "Both, by a second switch: choices
-only by default, and free words only for a session where you type a separate command at the Mac
-(for example /text on words)." In a session switched on with words, a phone in someone else's
-hands could still answer a question with words and then approve the command it leads to; that
-is the wide part of this design, which is why words take their own command at the Mac, one
-session at a time.
+Why choices by default. Zack's approval mode is `smart`: a guardian model runs a flagged
+command it judges safe without asking anyone, and asks a person only when it is unsure or, for
+a one-time override, when it refuses the command. So whatever a text answers can lead to
+commands nobody approves. Words sent as an answer could redirect a session. A pick can only
+choose among what the session itself offered, and the words sent for it are the session's own,
+read from the session when the pick is sent ([Picking a choice](#picking-a-choice)). Asked on
+2026-12-08 what a text may answer a session's question with, Zack chose: "Both, by a second
+switch: choices only by default, and free words only for a session where you type a separate
+command at the Mac (for example /text on words)." In a session switched on with words, a phone
+in someone else's hands could still answer a question with words and then approve the command
+it leads to, unless the guard refused it; that is the wide part of this design, which is why
+words take their own command at the Mac, one session at a time.
 
 ## The texts
 
@@ -164,14 +170,19 @@ same forced redaction, numbered from 1; the first may carry Hermes's own `(Recom
   its numbered choices and its line as above, and last `Each question needs its own reply.`
 - An approval: `Approval 4 from dotfiles:`, the command exactly as the gateway holds it (no
   Markdown strip: what you approve is what runs), then `To run it once: /s 4 yes` and
-  `To deny it: /s 4 no`, in either mode.
+  `To deny it: /s 4 no`, in either mode. An approval only the Mac can approve
+  ([below](#an-approval-only-the-mac-can-approve)) reads `Hermes allows this one only as a
+  single run, as it does for a command its guard refused. To run it, approve it at the Mac.` in
+  place of `To run it once: /s 4 yes`, then the same `To deny it: /s 4 no`.
 - `/s`: one line per session, `Session 1, dotfiles (choices only): question 3, approval 4` or
   `Session 2, notes (choices or words): nothing waiting`; with none,
-  `No session is switched on for texts.`
+  `No session is switched on for texts.` An approval only the Mac can approve is listed as
+  `approval 4 (at the Mac)`.
 - The fixed lines, in `session_text.py`, each one line: help (`Session commands: /s lists them.
   /s 4 yes or /s 4 no answers approval 4. /s 3 1 picks choice 1 of question 3, and in a session
   that takes words, /s 3 and your words answers it. /s stop 2 stops session 2.`); `That prompt
   is not open, so nothing was sent.`; `An approval takes yes or no, so nothing was sent.`;
+  `That command can be approved only at the Mac, so nothing was sent.`;
   `That session takes only a choice's number, like /s 3 1, so nothing was sent.`; `That
   question has no choice with that number, so nothing was sent.`; `That question offers no
   choices and its session takes no words, so it waits at the Mac and nothing was sent.`; `That
@@ -257,6 +268,13 @@ still shows that prompt open with the recorded kind; otherwise nothing is sent a
 `That prompt is not open, so nothing was sent.` A second prompt of the same kind opened since
 changes nothing: it has its own number.
 
+An approval is approved once only when the read that texted it found it approvable by text
+(below), and the same attach that finds it still open lists `session` among its `choices`
+again. A `/s 4 yes` to one recorded as approvable only at the Mac reaches nothing, not even an
+attach; one that no longer lists `session` when the reply comes gets the same line,
+`That command can be approved only at the Mac, so nothing was sent.`, with nothing sent past
+the attach. A `/s 4 no` is sent to either kind while it is open.
+
 A question of a batch is answered with `clarify.lock`, carrying the recorded request id, the
 question's recorded `qid` and the answer, and only while the attach still lists that request
 under `open_requests` with that `qid` (`gateway/session_clarify_lock.py`; Hermes lets only a
@@ -286,6 +304,41 @@ every prompt they hand a plugin,
 `redact_approval_display(text, force=True)` (`tools/human_input_hooks.py:29-32`;
 `approval/human_input_hooks.py:29-32` at v0.23.6), and a read whose redaction fails texts
 nothing. The asking plugin's posted text plays no part.
+
+### An approval only the Mac can approve
+
+Under `smart` approvals a guardian model answers APPROVE, DENY or ESCALATE for a flagged
+command (`tools/approval_smart.py:25-33`; `approval/smart.py:26-34` at v0.23.6). On ESCALATE a
+person is asked as under manual approvals. On DENY, with a person present, the person is asked
+for a one-time override (`tools/approval.py:882-903`, `_smart_gate`; `approval/gate.py:988-1009`
+at v0.23.6), and the data handed to the gateway carries `smart_denied` with `allow_session` and
+`allow_permanent` false (`tools/approval.py:979-986`; `approval/gate.py:1119-1126`, where they
+follow `one_shot`, `:1061`). The gateway records the pending approval with `choices` of `once`
+and `deny`, adding `session` and `always` only when they are allowed and the guard did not
+refuse it, and cuts an `edit` prompt to `once` and `deny`
+(`gateway/session_pending_controls.py:22-34`, `register`; `:23-35` at v0.23.6). The attach
+lists deep copies of those records as its `prompts` (`:64`, `snapshot`, `:74` at v0.23.6;
+`gateway/session_authority.py:390`, `:413`; `gateway/session_controls.py:737`, `:788`).
+
+So nothing in the attach names the refusal: a refused command's prompt has the same keys as any
+other approval's, and only its `choices` differ (a test runs Hermes's own `register` on each
+case). Other prompts are offered once or deny alone too, and read the same: a write to a
+protected instruction file (`tools/file_tools_write_guards.py:302-308`, `:309` at v0.23.6), an
+MCP elicitation that is not scoped (`tools/approval_prompt.py:338-342`; `approval/prompt.py:342`
+at v0.23.6), an editor's proposed change, the one prompt that carries an `edit` key
+(`gateway/session_local_editor.py:47-49`, `:48` at v0.23.6), and at v0.23.6 an osascript that
+could discard unsaved work or a command the scanners could not read to the end
+(`approval/gate.py:1051`, `:1061`).
+
+Zack's ruling of 2026-12-08: "A text may approve only a command the guardian was unsure about.
+A command the guardian refused is texted as refused; it can be denied by text and approved only
+at the Mac." The one sign the attach gives is `session` among `choices`, which Hermes never
+lists for a refused command, so a text may approve only an approval whose `choices` list `once`
+and `session` and nothing Hermes does not record, and that carries no `edit`. Every other one,
+including a missing or malformed `choices`, is approvable only at the Mac, and its text says
+Hermes allows it only as a single run, as for a refused command, without claiming the guard
+refused this one. Under manual approvals the same rule holds: an approval Hermes would let a
+person approve for the session can be approved once by text, and no other.
 
 ### Picking a choice
 
@@ -340,7 +393,12 @@ Read in Hermes's source (v0.23.1 here, v0.23.6 upstream) and tested against a st
 gateway, never run against a real one:
 
 - that a client attached by the plugin can answer an approval that another client's session
-  is waiting on (a batch question it can: see below);
+  is waiting on (a batch question it can: see below); no approval has been seen live, of
+  either kind: one the guard was unsure about, or one it refused and put to a person as a
+  one-time override;
+- that a refused command reaches the attach with `choices` of `once` and `deny` alone, and one
+  the guard was unsure about with `session` among them (read in source, and Hermes's own
+  `register` run in a test, never seen on a live gateway);
 - that the ticket can be asked for from inside the gateway's own process, by the texting
   profile's plugin, for another profile, without blocking the gateway;
 - that the plugin's attach, closed when it is done, never leaves a session without a viewer
@@ -358,7 +416,8 @@ gateway, never run against a real one:
   multi-select pick (a batch question's pick did: see below), and that the choice a pick
   names is the one listed at that place on the card at the Mac;
 - that `/text on words` and `/text on` typed again in a real session reach the listener and
-  change its mode while a question is open;
+  change its mode while a question is open, and that a re-switch the listener does not take
+  drops the session there;
 - the `imessage-questions` half: that `/text` reaches a session the gateway hosts with the
   session's id (read in Hermes's source, never typed in a real session), that Hermes fires
   the human-input hooks for every prompt such a session opens, with that same id, and that

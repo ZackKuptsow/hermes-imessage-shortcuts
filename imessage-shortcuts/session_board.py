@@ -34,7 +34,11 @@ MAXIMUM_SESSIONS = 8
 
 
 class GatewayCopy(Protocol):
-    """One prompt as the listener read it from the session (`gateway_session_client.GatewayPrompt`)."""
+    """One prompt as the listener read it from the session (`gateway_session_client.GatewayPrompt`).
+
+    Its `approvable_by_text`, when it has one, is read with getattr: a copy without it is not
+    approvable by text.
+    """
 
     prompt_id: str
     text: str
@@ -97,8 +101,10 @@ class OpenPrompt:
     command, a question's question) and *choices* a question's offered choices, all as the
     session's attach showed them; for a question of a batch request, *prompt_id* is the
     request's id and *question_id* the question's own id in it. *multi_select* says the
-    question takes several choices at the Mac. *request_id* is the poster's id, by which it
-    closes.
+    question takes several choices at the Mac. *approvable_by_text* says an approval may be
+    approved once by a text: its `choices` listed session when it was read (Zack's ruling of
+    2026-12-08: a command Hermes's guard refused is approved only at the Mac). *request_id* is
+    the poster's id, by which it closes.
     """
 
     number: int
@@ -110,6 +116,7 @@ class OpenPrompt:
     choices: tuple[str, ...] = ()
     question_id: str = ""
     multi_select: bool = False
+    approvable_by_text: bool = False
 
 
 class SessionBoard:
@@ -169,13 +176,13 @@ class SessionBoard:
         return self._sessions[session_id]
 
     def open_prompt(self, session_id: str, request_id: str, kind: PromptKind, text: str, *, prompt_id: str,
-                    choices: tuple[str, ...] = ()) -> OpenPrompt:
+                    choices: tuple[str, ...] = (), approvable_by_text: bool = False) -> OpenPrompt:
         """Open the gateway's prompt *prompt_id* for a switched-on session under the next prompt number.
 
         Raises:
             as `open_prompts`.
         """
-        copy = _Copy(prompt_id=prompt_id, text=text, choices=choices)
+        copy = _Copy(prompt_id=prompt_id, text=text, choices=choices, approvable_by_text=approvable_by_text)
         return self.open_prompts(session_id, request_id, kind, (copy,))[0]
 
     def open_prompts(self, session_id: str, request_id: str, kind: PromptKind,
@@ -198,7 +205,9 @@ class SessionBoard:
             raise BoardFullError(f"the board would hold more than {MAXIMUM_OPEN_PROMPTS} open prompts")
         opened = tuple(OpenPrompt(number=next(self._prompt_numbers), session_id=session_id, request_id=request_id,
                                   kind=kind, text=copy.text, prompt_id=copy.prompt_id, choices=copy.choices,
-                                  question_id=copy.question_id, multi_select=copy.multi_select) for copy in copies)
+                                  question_id=copy.question_id, multi_select=copy.multi_select,
+                                  approvable_by_text=getattr(copy, "approvable_by_text", False) is True)
+                       for copy in copies)
         for prompt in opened:
             self._prompts[prompt.number] = prompt
         return opened
@@ -256,6 +265,7 @@ class _Copy:
     choices: tuple[str, ...] = ()
     question_id: str = ""
     multi_select: bool = False
+    approvable_by_text: bool = False
 
 
 # One per process, so no number is reused while it lives: the listener reads it through the module.

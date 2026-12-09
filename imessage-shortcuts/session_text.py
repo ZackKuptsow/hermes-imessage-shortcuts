@@ -14,6 +14,7 @@ from collections.abc import Iterable, Sequence
 from .session_board import AnswerMode, OpenPrompt, PromptKind, SwitchedOnSession
 
 ANSWERED_TEXT = "Done: answered."
+APPROVE_AT_THE_MAC_TEXT = "That command can be approved only at the Mac, so nothing was sent."
 APPROVED_TEXT = "Done: approved once."
 CHOICES_ONLY_TEXT = "That session takes only a choice's number, like /s 3 1, so nothing was sent."
 DENIED_TEXT = "Done: denied."
@@ -32,6 +33,11 @@ WAITS_AT_THE_MAC_TEXT = ("That question offers no choices and its session takes 
 
 UNLABELLED = "a session"
 NOTHING_WAITING = "nothing waiting"
+# How the list marks an approval a text cannot approve.
+AT_THE_MAC_MARK = " (at the Mac)"
+# What an approval Hermes offered only as one run says in place of its yes, before its no.
+ONLY_AT_THE_MAC = ("Hermes allows this one only as a single run, as it does for a command its guard refused. "
+                   "To run it, approve it at the Mac.")
 # How the list names each answer mode.
 MODE_NAMES = {AnswerMode.CHOICES: "choices only", AnswerMode.WORDS: "choices or words"}
 WAITS_AT_THE_MAC = ("It offers no choices to pick, so it waits at the Mac. Typed in the session, /text on words would "
@@ -70,12 +76,14 @@ def compose_prompt_text(prompt: OpenPrompt, label: str, answers: AnswerMode) -> 
 
     The question or command is the gateway's own, read from the session when the prompt
     opened, trimmed and otherwise kept as the gateway holds it: a command to approve must read
-    as the session will run it. A question's offered choices follow it, numbered.
+    as the session will run it. A question's offered choices follow it, numbered. An approval
+    a text may not approve (Hermes offered it only as one run) says so and offers only its no.
     """
     lead = f"{prompt.kind.value.capitalize()} {prompt.number} from {one_line_label(label)}:"
     if prompt.kind is PromptKind.APPROVAL:
         body = prompt.text.strip()
-        reply = f"To run it once: /s {prompt.number} yes\nTo deny it: /s {prompt.number} no"
+        approve = f"To run it once: /s {prompt.number} yes" if prompt.approvable_by_text else ONLY_AT_THE_MAC
+        reply = f"{approve}\nTo deny it: /s {prompt.number} no"
     else:
         body = question_body(prompt)
         reply = question_reply(prompt, answers)
@@ -96,11 +104,17 @@ def compose_prompts_text(prompts: Sequence[OpenPrompt], label: str, answers: Ans
     return "\n\n".join((lead, *blocks, "Each question needs its own reply."))
 
 
+def waiting_on(prompt: OpenPrompt) -> str:
+    """How the list names one open prompt: its kind and number, marked when only the Mac can approve it."""
+    unapprovable = prompt.kind is PromptKind.APPROVAL and not prompt.approvable_by_text
+    return f"{prompt.kind.value} {prompt.number}{AT_THE_MAC_MARK if unapprovable else ''}"
+
+
 def compose_session_list(listed: Iterable[tuple[SwitchedOnSession, tuple[OpenPrompt, ...]]]) -> str:
     """`/s`'s answer: one line per switched-on session, its mode and what it waits on, or NO_SESSIONS_TEXT."""
     lines = []
     for session, prompts in listed:
-        waiting = ", ".join(f"{prompt.kind.value} {prompt.number}" for prompt in prompts) or NOTHING_WAITING
+        waiting = ", ".join(waiting_on(prompt) for prompt in prompts) or NOTHING_WAITING
         lines.append(f"Session {session.number}, {one_line_label(session.label)} ({MODE_NAMES[session.answers]}): "
                      f"{waiting}")
     return "\n".join(lines) or NO_SESSIONS_TEXT

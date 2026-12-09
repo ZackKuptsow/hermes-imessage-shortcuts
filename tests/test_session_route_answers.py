@@ -173,5 +173,58 @@ class AnswerModeRouteTest(SessionHarness):
         self.assertNotIn("secret-value", "\n".join(logged.output))
 
 
+class ApprovalAtTheMacRouteTest(SessionHarness):
+    """An approval Hermes offers only as one run (as for a command its guard refused) is approved only at the Mac."""
+
+    async def approval_opens(self, approval_choices: tuple[str, ...]):
+        adapter = await self.start_adapter()
+        await self.event(session_on())
+        self.gateway_holds("approval", "make deploy", approval_choices=approval_choices)
+        self.assertEqual((await self.event(prompt_opened(kind="approval", text="make deploy")))[0], 202)
+        return adapter
+
+    async def reply(self, adapter, text: str) -> None:
+        self.assertEqual(await self.post(self.message(text=text)), 202)
+        await self.settle(adapter)
+
+    async def test_a_one_run_only_approval_is_texted_as_approvable_only_at_the_mac(self):
+        await self.approval_opens(("once", "deny"))
+        self.assertEqual(self.sent_texts(), [(f"Approval 1 from {LABEL}:\nmake deploy\n\nHermes allows this one only "
+                                              "as a single run, as it does for a command its guard refused. To run "
+                                              "it, approve it at the Mac.\nTo deny it: /s 1 no")])
+        self.assertIs(self.board.prompt(1).approvable_by_text, False)
+
+    async def test_yes_to_it_sends_nothing_not_even_an_attach_and_no_still_denies_it(self):
+        adapter = await self.approval_opens(("once", "deny"))
+        self.record.unlink()
+        calls = len(self.gateway.calls)
+        await self.reply(adapter, "/s 1 yes")
+        self.assertEqual((self.actions, len(self.gateway.calls)), ([], calls))
+        self.assertEqual(self.sent_texts(), [self.session_text.APPROVE_AT_THE_MAC_TEXT])
+        await self.reply(adapter, "/s 1 no")
+        self.assertEqual([action for _, action in self.actions], [
+            self.client_module.AnswerApproval(prompt_id="approval-at-the-gateway-1", approve=False)])
+        adapter.handle_message.assert_not_awaited()
+
+    async def test_an_approval_with_no_choices_listed_is_approvable_only_at_the_mac(self):
+        adapter = await self.approval_opens(())
+        self.record.unlink()
+        await self.reply(adapter, "/s 1 yes")
+        self.assertEqual((self.actions, self.sent_texts()), ([], [self.session_text.APPROVE_AT_THE_MAC_TEXT]))
+
+    async def test_an_approval_the_guard_was_unsure_about_is_approved_once_as_before(self):
+        adapter = await self.approval_opens(("once", "deny", "session", "always"))
+        self.assertTrue(self.sent_texts()[0].endswith("\n\nTo run it once: /s 1 yes\nTo deny it: /s 1 no"))
+        await self.reply(adapter, "/s 1 yes")
+        self.assertEqual([action for _, action in self.actions], [
+            self.client_module.AnswerApproval(prompt_id="approval-at-the-gateway-1", approve=True)])
+
+    async def test_the_list_marks_it(self):
+        adapter = await self.approval_opens(("once", "deny"))
+        self.record.unlink()
+        await self.reply(adapter, "/s")
+        self.assertEqual(self.sent_texts(), [f"Session 1, {LABEL} (choices only): approval 1 (at the Mac)"])
+
+
 if __name__ == "__main__":
     unittest.main()

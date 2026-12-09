@@ -16,6 +16,7 @@ import json
 import os
 import secrets
 import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -39,9 +40,10 @@ def clarify_prompt(prompt_id: str = "clarify-1", question: str = "Which branch?"
             "choices": choices or [], "multi_select": False}
 
 
-def approval_prompt() -> dict:
+def approval_prompt(choices: tuple[str, ...] = ("once", "deny", "session", "always")) -> dict:
+    """An approval as `register` records it: once and deny alone for a command the guard refused."""
     return {"kind": "approval", "prompt_id": "approval-1", "execution_generation": 2, "command": "make test",
-            "description": "", "choices": ["once", "deny", "session", "always"]}
+            "description": "", "choices": list(choices)}
 
 
 def batch_questions(*texts: str) -> list[dict]:
@@ -176,9 +178,18 @@ class StandInGateway:
                     reply["result"] = self.lock(params, attached)
                 except ValueError as error:
                     reply["error"] = {"code": 4002, "message": str(error)}
+            elif method == "approval.respond" and not self.offers(params):
+                # `PendingControls.respond`: a choice the prompt's own choices do not list is refused.
+                reply["error"] = {"code": 4002, "message": "invalid_params"}
             else:
                 reply["result"] = self.answers[method]
             await connection.send(json.dumps(reply))
+
+    def offers(self, params: dict) -> bool:
+        """Whether the open approval *params* names lists the choice they send among its own choices."""
+        prompts = self.answers["session.resume"]["prompts"]
+        return any(prompt.get("prompt_id") == params.get("prompt_id")
+                   and params.get("choice") in prompt.get("choices", ()) for prompt in prompts)
 
     def methods(self) -> list[str]:
         return [method for method, _ in self.requests]
@@ -259,6 +270,29 @@ class StandInGatewayTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(gateway.requests[-1], ("approval.respond", {
                     "session_id": SESSION_ID, "execution_generation": 2, "prompt_id": "approval-1",
                     "choice": choice}))
+                await gateway.stop()
+                (self.root / "gateway.sock").unlink(missing_ok=True)
+
+    async def test_yes_on_an_approval_the_guard_refused_sends_nothing_past_the_attach(self):
+        gateway = await self.start_gateway([approval_prompt(("once", "deny"))])
+        result = await self.act(client_module.AnswerApproval(prompt_id="approval-1", approve=True))
+        self.assertEqual(result, client_module.ActionResult(client_module.Outcome.AT_THE_MAC))
+        self.assertEqual(gateway.methods(), ["session.resume"])
+
+    async def test_no_on_an_approval_the_guard_refused_still_denies_it(self):
+        gateway = await self.start_gateway([approval_prompt(("once", "deny"))])
+        result = await self.act(client_module.AnswerApproval(prompt_id="approval-1", approve=False))
+        self.assertEqual(result.outcome, client_module.Outcome.DONE)
+        self.assertEqual(gateway.requests[-1], ("approval.respond", {
+            "session_id": SESSION_ID, "execution_generation": 2, "prompt_id": "approval-1", "choice": "deny"}))
+
+    async def test_an_approval_is_read_with_whether_a_text_may_approve_it(self):
+        for choices, approvable in ((("once", "deny", "session", "always"), True), (("once", "deny"), False)):
+            with self.subTest(choices=choices):
+                gateway = await self.start_gateway([approval_prompt(choices)])
+                (prompt,) = (await self.read("approval")).prompts
+                self.assertEqual(prompt, client_module.GatewayPrompt(prompt_id="approval-1", text="make test",
+                                                                     approvable_by_text=approvable))
                 await gateway.stop()
                 (self.root / "gateway.sock").unlink(missing_ok=True)
 
@@ -473,6 +507,83 @@ class HermesPickTest(unittest.TestCase):
         responses = json.loads(_result(normalized, {"answers": answers, "outcome": "submitted"}))["responses"]
         self.assertEqual([(response["status"], response["user_response"]) for response in responses],
                          [("answered", "main"), ("answered", ["tests"])])
+
+
+@NEEDS_HERMES
+class HermesApprovalChoicesTest(unittest.TestCase):
+    """Where an approval's `choices` come from: Hermes's own `register`, on the data its gate builds.
+
+    The attach's `prompts` are `PendingControls.snapshot`'s deep copies of what `register`
+    recorded, so `register` decides what a read sees. It is run here on the data the approval
+    gate hands the gateway for each case (`tools/approval.py` `_human_decision` at v0.23.1,
+    `approval/gate.py` at v0.23.6), with `gateway.run`, the gateway's entry module, stood in
+    for by its redaction alone.
+    """
+
+    def setUp(self):
+        home = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, home, ignore_errors=True)
+        environment = mock.patch.dict(os.environ, {"HERMES_HOME": str(home)})
+        environment.start()
+        self.addCleanup(environment.stop)
+        for target in ("hermes_cli.profiles.get_profile_dir", "hermes_cli.gateway_runtime.ensure_gateway_runtime"):
+            refused = mock.patch(target, side_effect=AssertionError(f"{target} must not run in this suite"))
+            refused.start()
+            self.addCleanup(refused.stop)
+
+    def recorded(self, **flags: object) -> dict:
+        """The prompt Hermes's `register` records for an approval carrying *flags*."""
+        import threading
+        import types
+
+        from gateway.session_pending_controls import PendingControls
+
+        class Events:
+            lock = threading.RLock()
+
+            def publish(self, *args, **kwargs):
+                pass
+
+        run = types.ModuleType("gateway.run")
+        run._redact_approval_command = lambda text: text
+        controls = PendingControls(Events())
+        with mock.patch.dict(sys.modules, {"gateway.run": run}):
+            controls.register(SESSION_ID, "route", 2, {"request_id": "approval-1", "command": "make deploy",
+                                                       "description": "flagged", **flags})
+        return controls.pending["approval-1"][1]
+
+    def test_only_a_command_the_guard_did_not_refuse_is_recorded_with_session(self):
+        unsure = self.recorded(allow_session=True, allow_permanent=True)
+        self.assertEqual(unsure["choices"], ["once", "deny", "session", "always"])
+        self.assertIs(client_module.may_be_approved_by_text(unsure), True)
+        for name, flags in {"refused": {"allow_session": False, "allow_permanent": False, "smart_denied": True},
+                            "refused, flags left wide": {"smart_denied": True},
+                            "a protected-file write": {"allow_session": False, "allow_permanent": False},
+                            "an edit": {"allow_session": False, "allow_permanent": False, "edit": {"path": "x"}}
+                            }.items():
+            with self.subTest(name):
+                prompt = self.recorded(**flags)
+                self.assertEqual(prompt["choices"], ["once", "deny"])
+                self.assertIs(client_module.may_be_approved_by_text(prompt), False)
+
+    def test_the_prompt_names_no_refusal_beyond_its_choices(self):
+        # Nothing but `choices` tells a refused command from another prompt offered only as one run.
+        refused = self.recorded(allow_session=False, allow_permanent=False, smart_denied=True)
+        protected = self.recorded(allow_session=False, allow_permanent=False)
+        self.assertEqual(set(refused), set(protected))
+        self.assertNotIn("smart_denied", refused)
+
+    def test_the_gate_marks_a_refused_command_and_withholds_session_and_always(self):
+        gate = next(source for source in (HermesNamesTest.source(name, missing="") for name in
+                                          ("approval.gate", "tools.approval")) if "def _smart_gate(" in source)
+        self.assertIn('data["smart_denied"] = True', gate)
+        self.assertIn("if human_present:\n        return None, True", gate)
+        self.assertRegex(gate, r'"allow_session": not (smart_denied|one_shot),')
+        controls = HermesNamesTest.source("gateway.session_pending_controls")
+        self.assertIn("if data.get('allow_session', True) and not data.get('smart_denied', False):", controls)
+        self.assertIn("return tuple(deepcopy(prompt) for _, prompt in self.pending.values())", controls)
+        self.assertIn("prompts = live.controls.snapshot(", HermesNamesTest.source("gateway.session_authority"))
+        self.assertIn("'prompts': list(snapshot.prompts)", HermesNamesTest.source("gateway.session_controls"))
 
 
 @NEEDS_HERMES

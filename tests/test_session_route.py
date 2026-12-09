@@ -83,12 +83,18 @@ class SessionHarness(AdapterHarness):
             refused.start()
             self.addCleanup(refused.stop)
 
-    def gateway_holds(self, kind: str = "question", text: str = QUESTION, choices: tuple[str, ...] = ()) -> str:
-        """Open a prompt at the stand-in gateway, in the form Hermes's attach lists it; its id."""
+    def gateway_holds(self, kind: str = "question", text: str = QUESTION, choices: tuple[str, ...] = (),
+                      approval_choices: tuple[str, ...] = ("once", "deny", "session", "always")) -> str:
+        """Open a prompt at the stand-in gateway, in the form Hermes's attach lists it; its id.
+
+        An approval lists *approval_choices*, by default those of a command the guard was unsure
+        about (`gateway/session_pending_controls.py`, `register`); once and deny alone is one it
+        refused, or another Hermes offers only as one run.
+        """
         prompt_id = f"{kind}-at-the-gateway-{next(self.gateway_ids)}"
         if kind == "approval":
             self.gateway_prompts.append({"kind": "approval", "prompt_id": prompt_id, "execution_generation": 2,
-                                         "command": text, "description": "", "choices": ["once", "deny"]})
+                                         "command": text, "description": "", "choices": list(approval_choices)})
         else:
             self.gateway_prompts.append({"kind": "clarify", "prompt_id": prompt_id, "execution_generation": 2,
                                          "question": text, "choices": list(choices), "multi_select": False})

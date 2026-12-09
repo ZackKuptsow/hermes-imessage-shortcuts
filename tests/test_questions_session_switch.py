@@ -158,8 +158,66 @@ class TextCommandTest(unittest.TestCase):
         self.post.answer = 503
         with self.assertLogs("imessage_questions", level="WARNING"):
             self.text("on")
-        self.assertEqual(len(self.post.posted), 2)
+        self.assertEqual([event["event"] for _, event in self.post.posted], ["session_on", "session_on", "session_off"])
         self.assertIsNone(self.switched_on.settings_for(SESSION_ID))
+
+    # --- a switch typed again that is not taken: the listener is told the session is off ---------
+
+    def test_a_failed_re_switch_also_posts_session_off_to_the_listener_it_was_on_with(self):
+        failures = {409: "Texts stay off for this session: the listener answered 409.",
+                    503: "Texts stay off for this session: the listener answered 503.",
+                    404: "Texts stay off for this session: session control is off in the texting profile "
+                         "(the listener answered 404)."}
+        for status, reply in failures.items():
+            with self.subTest(status=status):
+                self.post.answer, self.saved_settings = 202, {"port": 9000}
+                self.text("on words")
+                self.saved_settings = {"port": 9100}
+                self.post.answer = status
+                self.post.posted.clear()
+                with self.assertLogs("imessage_questions", level="WARNING"):
+                    self.assertEqual(self.text("on"), reply)
+                self.assertEqual([(settings.port, event) for settings, event in self.post.posted], [
+                    (9100, {"event": "session_on", "session_id": SESSION_ID, "profile": PROFILE, "label": LABEL,
+                            "answers": "choices"}),
+                    (9000, {"event": "session_off", "session_id": SESSION_ID})])
+                self.assertIsNone(self.switched_on.answers_for(SESSION_ID))
+
+    def test_a_re_switch_to_an_unreachable_listener_still_tries_session_off_and_says_it_could_not_be_reached(self):
+        self.text("on words")
+        self.post.answer = listener_client.ListenerUnreachableError("the listener could not be reached (URLError)")
+        with self.assertLogs("imessage_questions", level="WARNING"):
+            self.assertEqual(self.text("on"), "Texts stay off for this session: the listener could not be reached.")
+        self.assertEqual([event["event"] for _, event in self.post.posted], ["session_on", "session_on", "session_off"])
+        self.assertIsNone(self.switched_on.settings_for(SESSION_ID))
+
+    def test_a_re_switch_with_settings_now_refused_tells_the_listener_it_was_on_with(self):
+        self.text("on words")
+        self.secret = "short-secret"
+        with self.assertLogs("imessage_questions", level="ERROR"):
+            self.assertEqual(self.text("on"), "Texts stay off for this session: this profile's imessage-questions "
+                                              "settings were refused, and the log says why.")
+        self.assertEqual([(settings.secret, event["event"]) for settings, event in self.post.posted],
+                         [(SECRET, "session_on"), (SECRET, "session_off")])
+
+    def test_a_failed_first_switch_posts_nothing_more(self):
+        for answer in (409, 404, 503, listener_client.ListenerUnreachableError("the listener could not be reached")):
+            with self.subTest(answer=answer):
+                self.post.answer = answer
+                self.post.posted.clear()
+                with self.assertLogs("imessage_questions", level="WARNING"):
+                    self.text("on words")
+                self.assertEqual([event["event"] for _, event in self.post.posted], ["session_on"])
+        self.secret = "short-secret"
+        self.post.posted.clear()
+        with self.assertLogs("imessage_questions", level="ERROR"):
+            self.text("on")
+        self.assertEqual(self.post.posted, [])
+
+    def test_a_taken_re_switch_posts_no_session_off(self):
+        self.text("on words")
+        self.text("on")
+        self.assertEqual([event["event"] for _, event in self.post.posted], ["session_on", "session_on"])
 
     def test_off_posts_session_off_and_switches_the_session_off_whatever_the_listener_answers(self):
         answers = (202, 204, 404, 502, listener_client.ListenerUnreachableError("the listener could not be reached (URLError)"))

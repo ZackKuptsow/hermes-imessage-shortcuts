@@ -28,6 +28,10 @@ start one (the design note, "What Hermes offers"). So:
   it reaches the socket;
 - an approval is answered `once` or `deny` (APPROVAL_CHOICES), never for the session or
   always;
+- an approval is approved once only when the gateway's own `choices` for it list `session`
+  (`may_be_approved_by_text`), which Hermes never lists for a command its guard refused: read
+  when its text goes out, and again on the attach that answers it; a deny needs only the
+  prompt still open;
 - an answer goes only to the prompt whose id the board recorded when its text went out, and
   only while the attach still shows it open with the recorded kind (a batch question: its
   request still listed with its question id); nothing is sent otherwise;
@@ -71,6 +75,11 @@ ALLOWED_METHODS = frozenset({METHOD_ANSWER_APPROVAL, METHOD_ANSWER_QUESTION, MET
 CHOICE_DENY = "deny"
 CHOICE_ONCE = "once"
 APPROVAL_CHOICES = frozenset({CHOICE_DENY, CHOICE_ONCE})
+# The choices Hermes records for a pending approval (gateway/session_pending_controls.py,
+# `register`): once and deny always, session and always only when the guard did not refuse the
+# command and a wider grant is allowed. A text may approve only one that lists session.
+CHOICE_SESSION = "session"
+HERMES_APPROVAL_CHOICES = frozenset({CHOICE_DENY, CHOICE_ONCE, CHOICE_SESSION, "always"})
 # How Hermes names a pending prompt's kind, and the field that holds its words
 # (gateway/session_pending_controls.py).
 HERMES_APPROVAL_KIND = "approval"
@@ -103,6 +112,7 @@ class MethodRefusedError(Exception):
 class Outcome(enum.Enum):
     """How an action ended."""
 
+    AT_THE_MAC = "at_the_mac"  # the approval no longer lists session, so it is approved only at the Mac: nothing sent
     DONE = "done"  # the gateway took the answer, the verdict or the stop
     FAILED = "failed"  # the gateway could not be found or reached, or refused
     NOT_OPEN = "not_open"  # the recorded prompt is no longer open with its kind: nothing was sent
@@ -187,7 +197,8 @@ class GatewayPrompt:
     """One open prompt as the gateway holds it: its id, and its own words and offered choices.
 
     For a question of a batch request, *prompt_id* is the request's id and *question_id* the
-    question's own id in it; for a pending prompt, *question_id* is empty.
+    question's own id in it; for a pending prompt, *question_id* is empty. *approvable_by_text*
+    is true only for an approval a text may approve once (`may_be_approved_by_text`).
     """
 
     prompt_id: str
@@ -195,6 +206,7 @@ class GatewayPrompt:
     choices: tuple[str, ...] = ()  # a question's offered choices, as the attach lists them
     question_id: str = ""
     multi_select: bool = False  # a question that takes several choices at the Mac
+    approvable_by_text: bool = False
 
 
 @dataclass(frozen=True)
@@ -304,6 +316,25 @@ def has_words(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
+def may_be_approved_by_text(prompt: dict) -> bool:
+    """Whether approval *prompt*, as the attach lists it, may be approved once by a text.
+
+    Only when the gateway's own `choices` for it list `session` beside `once`: Hermes adds
+    session (and always) only when the guard did not refuse the command and a wider grant is
+    allowed, so a command its guard refused (`smart_denied`) is never one. The attach carries
+    no other sign of the refusal, and the other prompts offered once or deny alone (an edit
+    proposal, a protected-file write, a narrowed MCP elicitation) read the same and are treated
+    the same. Fails closed: a missing or non-list `choices`, a choice Hermes does not record,
+    or an `edit` proposal, which Hermes always cuts to once or deny, is not approvable.
+    """
+    choices = prompt.get("choices")
+    if not isinstance(choices, list) or "edit" in prompt:
+        return False
+    if not all(isinstance(choice, str) and choice in HERMES_APPROVAL_CHOICES for choice in choices):
+        return False
+    return CHOICE_ONCE in choices and CHOICE_SESSION in choices
+
+
 def gateway_prompt(prompt: dict, kind: str) -> GatewayPrompt | None:
     """*prompt*'s id and words, or None when it lacks usable ids or words to text."""
     words = prompt.get(WORDS_FIELD[kind])
@@ -311,7 +342,8 @@ def gateway_prompt(prompt: dict, kind: str) -> GatewayPrompt | None:
         return None
     choices = offered_choices(prompt) if kind == HERMES_QUESTION_KIND else ()
     return GatewayPrompt(prompt_id=prompt["prompt_id"], text=words, choices=choices,
-                         multi_select=kind == HERMES_QUESTION_KIND and prompt.get("multi_select") is True)
+                         multi_select=kind == HERMES_QUESTION_KIND and prompt.get("multi_select") is True,
+                         approvable_by_text=kind == HERMES_APPROVAL_KIND and may_be_approved_by_text(prompt))
 
 
 def batch_requests(snapshot: Any) -> list[dict]:
@@ -472,6 +504,8 @@ class GatewaySessionClient:
             ids = {"session_id": session_id, "execution_generation": prompt["execution_generation"],
                    "prompt_id": prompt["prompt_id"]}
             if isinstance(action, AnswerApproval):
+                if action.approve and not may_be_approved_by_text(prompt):
+                    return ActionResult(Outcome.AT_THE_MAC)  # checked again on this attach, not only at the text
                 choice = CHOICE_ONCE if action.approve else CHOICE_DENY
                 answered = await send(client, METHOD_ANSWER_APPROVAL, **ids, choice=choice)
             else:

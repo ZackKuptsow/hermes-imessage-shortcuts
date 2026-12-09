@@ -22,9 +22,12 @@ WAITS = ("It offers no choices to pick, so it waits at the Mac. Typed in the ses
 
 
 def prompt(number: int, kind, text: str, session_id: str = "local-one", request_id: str = "request-a",
-           choices: tuple[str, ...] = (), multi_select: bool = False):
+           choices: tuple[str, ...] = (), multi_select: bool = False, approvable_by_text: bool | None = None):
+    """An open prompt; an approval is one a text may approve unless *approvable_by_text* says otherwise."""
+    approvable = kind is APPROVAL if approvable_by_text is None else approvable_by_text
     return session_board.OpenPrompt(number=number, session_id=session_id, request_id=request_id, kind=kind, text=text,
-                                    prompt_id=f"prompt-{number}", choices=choices, multi_select=multi_select)
+                                    prompt_id=f"prompt-{number}", choices=choices, multi_select=multi_select,
+                                    approvable_by_text=approvable)
 
 
 def session(number: int, label: str, session_id: str = "local-one", answers=CHOICES):
@@ -164,7 +167,7 @@ class FixedLinesTest(unittest.TestCase):
 
     def test_no_text_carries_markdown(self):
         lines = [value for name, value in vars(session_text).items() if name.endswith("_TEXT")]
-        self.assertEqual(len(lines), 13)
+        self.assertEqual(len(lines), 14)
         for line in lines:
             for mark in ("*", "_", "`", "#", "[", "<", "\n"):
                 with self.subTest(line=line, mark=mark):

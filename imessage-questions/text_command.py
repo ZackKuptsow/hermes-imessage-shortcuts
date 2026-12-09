@@ -4,9 +4,11 @@ Typed in a session at the Mac, never by text: the texting profile does not run t
 and a text's slash command other than its five reaches its model as words. `/text on` tells
 the listener and switches the session on only when the listener took it, for choices only: a
 text may pick one of a question's choices and send no words. `/text on words` does the same
-and lets a text answer in words too. Either typed again replaces the other. `/text off`
-switches the session off whatever the listener answers. A reply names the state and the
-listener's status, and nothing else: never the session, its label or the secret.
+and lets a text answer in words too. Either typed again replaces the other; one typed again
+that the listener does not take also posts `session_off`, so the listener drops the session
+rather than keep its earlier mode. `/text off` switches the session off whatever the listener
+answers. A reply names the state and the listener's status, and nothing else: never the
+session, its label or the secret.
 """
 
 from __future__ import annotations
@@ -88,10 +90,23 @@ class TextCommand:
         return self._switch_on(session_id, platform, ARGUMENTS_ON[words])
 
     def _switch_on(self, session_id: str, platform: str, answers: str) -> str:
-        """Tell the listener the session and its answer mode, and switch it on only if it answered 202."""
+        """Tell the listener the session and its answer mode, and switch it on only if it answered 202.
+
+        A session already on that is not switched on again is also posted `session_off`, as
+        `/text off` posts it and to the listener it was switched on with, so a listener that
+        kept its earlier mode (words, after a narrowing it did not take) drops the session.
+        The reply stays the one for the switch that failed.
+        """
         if platform != PLATFORM_AT_THE_MAC:
             return REPLY_NOT_AT_THE_MAC
-        self._switched_on.switch_off(session_id)  # anything but a 202 below leaves it off
+        held = self._switched_on.switch_off(session_id)  # anything but a 202 below leaves it off
+        reply = self._post_session_on(session_id, platform, answers)
+        if held is not None and self._switched_on.settings_for(session_id) is None:
+            self._tell_switched_off(session_id, held)
+        return reply
+
+    def _post_session_on(self, session_id: str, platform: str, answers: str) -> str:
+        """Post `session_on` with the saved settings, switch the session on if the listener took it; the reply."""
         try:
             settings = self._read_settings()
         except SettingsRefusedError as error:
@@ -121,6 +136,10 @@ class TextCommand:
             except SettingsRefusedError as error:
                 logger.error(f"{LOG_PREFIX} the listener was not told a session was switched off: {error}")
                 return REPLY_OFF_NOT_TOLD
+        return self._tell_switched_off(session_id, settings)
+
+    def _tell_switched_off(self, session_id: str, settings: AskingSettings) -> str:
+        """Post `session_off` to the listener *settings* name, best effort; the reply for `/text off`."""
         try:
             status = self._post_event(settings, session_off(session_id))
         except listener_client.ListenerUnreachableError as error:

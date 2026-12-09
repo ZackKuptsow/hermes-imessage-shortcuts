@@ -43,7 +43,8 @@ class SessionControlTest(unittest.TestCase):
         self.board.switch_on("local-two", "coder", "notes")
         self.question = self.board.open_prompt("local-one", "request-a", QUESTION, "Which branch?",
                                                prompt_id="clarify-a")
-        self.approval = self.board.open_prompt("local-two", "request-b", APPROVAL, "make test", prompt_id="approval-b")
+        self.approval = self.board.open_prompt("local-two", "request-b", APPROVAL, "make test", prompt_id="approval-b",
+                                               approvable_by_text=True)
         self.act = RecordingAct()
 
     def answer(self, text: str):

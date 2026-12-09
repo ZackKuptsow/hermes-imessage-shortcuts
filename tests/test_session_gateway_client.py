@@ -266,7 +266,8 @@ class ReadNewPromptTest(unittest.TestCase):
     def test_an_approval_is_read_with_its_own_command_and_no_choices(self):
         gateway = FakeGateway([clarify(), approval("approval-4", command="make deploy-production")])
         self.assertEqual(self.read(gateway, kind="approval").prompts,
-                         (client_module.GatewayPrompt(prompt_id="approval-4", text="make deploy-production"),))
+                         (client_module.GatewayPrompt(prompt_id="approval-4", text="make deploy-production",
+                                                      approvable_by_text=True),))
 
     def test_a_prompt_the_board_numbered_already_is_passed_over(self):
         gateway = FakeGateway([clarify("clarify-1"), clarify("clarify-2", question="Which file?")])

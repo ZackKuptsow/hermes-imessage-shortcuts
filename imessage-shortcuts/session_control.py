@@ -13,6 +13,10 @@ attach, so no string a text carried is sent. In a session switched on with `/tex
 (choices only) anything else is refused before the gateway is reached, and a question that
 offered no choices waits at the Mac. Only a session switched on with `/text on words` sends
 other words, as typed.
+
+An approval is approved by text only when its read found Hermes would let a person approve it
+beyond one run (`OpenPrompt.approvable_by_text`); otherwise, as for a command Hermes's guard
+refused, `/s N yes` reaches nothing, not even an attach, and only `/s N no` is sent.
 """
 
 from __future__ import annotations
@@ -93,6 +97,9 @@ async def reply_to_prompt(command: session_grammar.PromptReply, board: SessionBo
     if prompt.kind is PromptKind.APPROVAL:
         if command.verdict is None:
             return SessionReply(session_text.REPLY_DOES_NOT_FIT_TEXT, "does_not_fit")
+        if command.verdict == YES and not prompt.approvable_by_text:
+            # Hermes offered it only as one run, as for a command its guard refused: the Mac's to approve.
+            return SessionReply(session_text.APPROVE_AT_THE_MAC_TEXT, "at_the_mac")
         action = AnswerApproval(prompt_id=prompt.prompt_id, approve=command.verdict == YES)
         done = (SessionReply(session_text.APPROVED_TEXT, "approved") if action.approve
                 else SessionReply(session_text.DENIED_TEXT, "denied"))
@@ -131,9 +138,11 @@ def question_action(command: session_grammar.PromptReply, prompt: OpenPrompt,
 
 
 def reply_for(result: ActionResult, done: SessionReply) -> SessionReply:
-    """The line for the gateway's outcome: *done*, not open, or the gateway's failure."""
+    """The line for the gateway's outcome: *done*, not open, approvable only at the Mac, or the gateway's failure."""
     if result.outcome is Outcome.DONE:
         return done
     if result.outcome is Outcome.NOT_OPEN:
         return SessionReply(session_text.PROMPT_NOT_OPEN_TEXT, "not_open")
+    if result.outcome is Outcome.AT_THE_MAC:
+        return SessionReply(session_text.APPROVE_AT_THE_MAC_TEXT, "at_the_mac")
     return SessionReply(session_text.GATEWAY_FAILED_TEXT, f"failed: {result.reason}")

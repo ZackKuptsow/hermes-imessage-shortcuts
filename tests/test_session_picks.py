@@ -132,7 +132,8 @@ class PickTest(unittest.TestCase):
 
     def test_an_approval_is_answered_as_before_in_a_choices_only_session(self):
         self.board.switch_on("local-one", "default", "dotfiles", CHOICES)
-        self.board.open_prompt("local-one", "request-b", APPROVAL, "make test", prompt_id="approval-b")
+        self.board.open_prompt("local-one", "request-b", APPROVAL, "make test", prompt_id="approval-b",
+                               approvable_by_text=True)
         self.assertEqual(self.answer("/s 1 yes").text, session_text.APPROVED_TEXT)
         self.assertEqual(self.answer("/s 1 use main").text, session_text.REPLY_DOES_NOT_FIT_TEXT)
         self.assertEqual([action for _, action in self.act.calls],
