@@ -226,15 +226,15 @@ Each path, with this draft's recommendation and Zack's pick of 2026-12-09:
   key.
 
   Zack's pick, 2026-12-09: (b), a key field in household-assistant ADR 0077's contract,
-  holding a key derived from the message: the hash of `sender`, `sent_at` and the words of
-  the text PR #41 holds for the turn, so the same text yields the same key on every call and
-  after a restart. The routed phrase and the script keep (a), so the function keeps two
-  recipes for one key: the field when a post carries it, its own hash otherwise. The key
-  brute-forces to the sender's phone number like the function's own id, so it goes only
-  where that id already goes: the request and the seen-message item, never a log, commit or
-  ticket. Beside it the post carries the held message's own `sent_at` (his pick 9), not the
-  clock at the call.
-- **`bin/household-forward`: (a), the first run's moment.** A plain run stamps its own
+  holding a key derived from the message: the hash of `sender` (the sender the forward
+  posts, pick 11), `sent_at` and the words of the text PR #41 holds for the turn, so the
+  same text yields the same key on every call and after a restart. The routed phrase and the
+  script keep (a), so the function keeps two recipes for one key: the field when a post
+  carries it, its own hash otherwise. The key brute-forces to the sender's phone number like
+  the function's own id, so it goes only where that id already goes: the request and the
+  seen-message item, never a log, commit or ticket. Beside it the post carries the held
+  message's own `sent_at` (his pick 9), not the clock at the call. -
+  **`bin/household-forward`: (a), the first run's moment.** A plain run stamps its own
   moment and is a new command (choice 1). A retry option, `--retry-at <moment>` (name
   proposed), posts the first run's moment again with the same words. The script prints that
   line, ready to paste, after every outcome but a delivered answer, a duplicate and a
@@ -264,11 +264,15 @@ stays an id and its expiry (`seen_messages.py:35-44`), and `Outcome.DUPLICATE` k
 word.
 
 The plugin's `post_command` returns the header beside the status, and a 204 carrying it
-becomes an outcome of its own. The words proposed: "The household assistant had already done
-that, so it did not run it again." On the routed path they are texted to Zack, since a text
-is all that path has. On the tool path they are the summary returned to the model. The
-script prints them and exits 0: the command is done, and a loop that retries on a non-zero
-exit stops.
+becomes an outcome of its own. The words, Zack's pick 10: "The household assistant already
+had that message, so it did not run it again." The header means the function had the
+message's id already, not that the command ran: the id is marked seen before the cost
+ceiling is checked and the command is run (`core/pipeline.py:174`), so a first try past the
+ceiling, or one that failed after that line, is answered the same way, and nothing is stored
+to tell them apart. On the routed path the words are texted to Zack, since a text is all
+that path has. On the tool path they are the summary returned to the model. The script
+prints them and exits 0: the function will not run it again, and a loop that retries on a
+non-zero exit stops.
 
 When each path meets it: the routed path rarely, only for a re-delivery past the plugin's
 300 s; the tool path whenever the model calls twice for one text, once its key is the
@@ -379,21 +383,33 @@ options offered):
    post is keyed on the message even before the function reads the new field, and ADR 0077's
    "`sent_at` is the message's own" holds on that path too; over the moment of the call.
 
+After the build tickets were read cold the same day, he picked three more:
+
+10. The duplicate's words: "The household assistant already had that message, so it did not
+    run it again." over the drafted "had already done that", since the duplicate header
+    also answers a first try that was past the cost ceiling or failed after the claim.
+11. The sender in the tool path's key: the sender the forward posts, his phone number, which
+    the function hashes too, so the same words in the same second from his phone and his
+    email are one command (choice 3); over the handle the text came from.
+12. The retry line for a command read from standard input prints the words themselves as one
+    quoted argument, so a retry posts the same bytes; over "pipe the same text again".
+
 ## Calls this draft made, kept by Zack on 2026-12-09
 
 - **The duplicate rides on a 204 with a header**,
   `X-Household-Assistant-Outcome: duplicate`, rather than a new status or a body. Whether
   Shortcuts stops on a 4xx is not read (the runbook says so), and a header leaves every
   reader's handling as it is.
-- **The duplicate's words**: "The household assistant had already done that, so it did not
-  run it again." Texted on the routed path; the script exits 0 on it.
+- **The duplicate's words**: drafted as "The household assistant had already done that, so
+  it did not run it again."; replaced by pick 10. Texted on the routed path; the script
+  exits 0 on it.
 - **A function never reached counts as not run**: `URLError` keeps "Could not reach" and no
   "may have done that".
 - **The routed path's `ROUTED_FAILURE_TEXT` gives way to the same line.**
 - **The retry option's name**, `--retry-at`, and its line repeating the command as typed,
-  shell-quoted (for a command read from standard input, it says to pipe the same text
-  again). The command is Zack's own words, already in his shell's history; the answer is
-  still never printed.
+  shell-quoted (for a command read from standard input, pick 12 replaced "pipe the same text
+  again" with the words themselves). The command is Zack's own words, already in his shell's
+  history; the answer is still never printed.
 
 ## Records the picks amend
 
