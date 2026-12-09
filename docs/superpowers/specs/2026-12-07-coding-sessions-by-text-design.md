@@ -4,9 +4,9 @@
 - Status: read by Zack on 2026-12-08: "This looks good." He picked the option and the
   sessions it covers on 2026-12-07, before this note existed, from a short basis in chat;
   both picks and his reading are quoted under "Zack's choice". Of the calls this draft made
-  he has ruled on three: the approval text, answering a question the gateway asks as a
-  batch, and what a text may answer with. The rest stand as drafted, not ruled on one by
-  one.
+  he has ruled on five: the approval text, answering a question the gateway asks as a
+  batch, what a text may answer with, words by text given what such a session can reach,
+  and what a text may approve. The rest stand as drafted, not ruled on one by one.
 - Sources: Issue #36; smart-home ADRs 0032, 0035 and 0037 and household-assistant ADR 0077,
   read at each repository's `origin/main` on 2026-12-07; this repository's README,
   `docs/security.md`, `docs/http-api.md` and code at `84cc495`; Claude Code's and Hermes
@@ -259,6 +259,33 @@ both by a second switch. His answer, the third row as written: "Both, by a secon
 choices only by default, and free words only for a session where you type a separate
 command at the Mac (for example /text on words). More build work than the first option."
 
+Later that evening a cold read of the smart-home record's draft found two things he had
+not been told. First, a session switched on for words has a shell, a shell can start
+Ghostty, and Ghostty's Full Disk Access opens the partner's texts, the path ADR 0035 closed
+and household-assistant ADR 0077 promised her. Second, what he had been told about `smart`
+approvals was wrong: he is asked not only when the guardian model is unsure but also when
+it refuses a command, as a one-time override, and `/s N yes` would have approved that from
+his phone. Both were put to him in one picker.
+
+On words, "what should this first version allow?", offering picks only until words by text
+has its own record, words as built with both records saying what it reaches, or no switch
+for words. He first typed: "My partner will not be using this functionality. The session
+control should be limited to texts from me. We can and should strictly enforce that at the
+gateway. This helps with security layers as well for malicious actors". He was told that the
+listener already drops every sender off his allow list before it reads a text, with a test
+for a `/s` text from another number, and that the question was another risk: free text from
+his own number driving a session that could read her messages. Asked again, he picked the
+second row as written: "Words as built, for sessions where I type /text on words. Record
+0055 says such a session can reach her texts through a shell (unread by rule, not by a
+wall), and household-assistant ADR 0077 gets an amending record."
+
+On approvals, "when Hermes's guardian model has refused a command as dangerous and asks you
+for a one-time override, what may a text do?", offering approve only what the guard was
+unsure about, approve either with a warning, or deny only. He picked the first row as
+written: "A text may approve only a command the guardian was unsure about. A command the
+guardian refused is texted as refused; it can be denied by text and approved only at the
+Mac. One small build pass."
+
 ## The design of (d)
 
 ### What Hermes offers, and what it does not
@@ -328,7 +355,8 @@ it would simplify the lookup below and is not required.
 
    - `/s` lists the switched-on sessions and what each is waiting on.
    - `/s 7 yes` and `/s 7 no` approve once, or deny, the command that prompt 7 is waiting on.
-     Never "for the session" and never "always".
+     Never "for the session" and never "always", and never a `yes` to a command Hermes's
+     guardian model refused: that one is approved at the Mac (his ruling of 2026-12-08).
    - `/s 7 2` picks the second choice the question prompt 7 asked offered. The listener
      sends the choice as the gateway lists it, never a string from the text.
    - `/s 7 <words>` answers that question with those words, only in a session switched on
@@ -434,9 +462,18 @@ this branch's research notes for Zack to read; it is committed nowhere until he 
   fails. Not ruled on: a second answer to the same number replaces the first while the
   batch is open. Whether such a session's approvals take a side path of their own was not
   traced.
-- **Approvals by text will seldom fire for him.** Found on 2026-12-08: his approval mode is
-  `smart`, so a person is asked only when the guardian model is unsure. The approval half
-  is built and stays; a question is what his sessions usually wait on.
+- **A text approves only what the guard was unsure about.** Ruled on 2026-12-08 and built.
+  His approval mode is `smart`: the guardian model settles most flagged commands and he is
+  asked when it is unsure, and also when it refuses one, as a one-time override
+  (`tools/approval.py`, `_smart_gate`; an earlier version of this note said only the
+  first). A refused command is texted as one to approve at the Mac, and a text can deny it
+  and not approve it. It is told apart by the choices the gateway lists for the prompt: only
+  one that lists `session` may be approved by text, which is not ruled on. An approval by
+  text is the uncommon case for him; a question is what his sessions usually wait on.
+- **A session switched on for words is a shell at one remove.** Ruled on 2026-12-08: kept,
+  with the smart-home record and an amending record for household-assistant ADR 0077 saying
+  that the partner's texts stay unread there by rule and not by a wall. The switch bounds
+  which session a text may enter by, not what a redirected session's shell can then reach.
 - **A session's id can change under the switch.** As built, `/text on` records the id
   Hermes gives the command. Read in source: after Hermes compresses a session's context its
   hooks carry a new id, the switch no longer matches, and the session falls back to the
