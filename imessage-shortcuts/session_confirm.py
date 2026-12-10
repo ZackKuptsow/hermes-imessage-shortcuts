@@ -35,6 +35,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from .gateway_session_client import (
+    NO_EXECUTION_GENERATION,
+    NO_RUNNING_STATE,
     ActionResult,
     AnswerApproval,
     LockAnswer,
@@ -60,6 +62,9 @@ REPORT_POLL_SECONDS = 0.05
 APPROVED_OUTCOME = "once"
 DENIED_OUTCOME = "deny"
 SUBMITTED_OUTCOME = "submitted"
+# A stop's failures in which the gateway was reached and its attach did not say what the session
+# runs: nothing was sent, and the reply must not say the gateway could not be reached.
+STATE_NOT_READ_REASONS = frozenset({NO_EXECUTION_GENERATION, NO_RUNNING_STATE})
 
 
 @dataclass(frozen=True)
@@ -107,6 +112,7 @@ class NothingDoneReason(enum.Enum):
     AT_THE_MAC = "at_the_mac"
     NOT_OPEN = "not_open"
     NOTHING_TO_STOP = "nothing_to_stop"
+    STATE_NOT_READ = "state_not_read"  # the gateway answered the attach, which did not say what the session runs
     STOP_NOT_TAKEN = "stop_not_taken"
     UNREACHABLE = "unreachable"
 
@@ -197,6 +203,8 @@ async def attempt(calls: SessionCalls, target: SessionTarget, action: SessionAct
 def nothing_sent(result: ActionResult) -> NothingDone | None:
     """The confirmed ending of an action whose call never went out, or None when it went out."""
     if result.outcome is Outcome.FAILED:
+        if result.reason in STATE_NOT_READ_REASONS:
+            return NothingDone(NothingDoneReason.STATE_NOT_READ, result.reason)
         return NothingDone(NothingDoneReason.UNREACHABLE, result.reason)
     if result.outcome is Outcome.NOT_OPEN:
         return NothingDone(NothingDoneReason.NOT_OPEN)

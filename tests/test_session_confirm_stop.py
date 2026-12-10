@@ -58,6 +58,16 @@ class StopConfirmationTest(ConfirmationHarness):
         self.assertEqual(self.answer("/s stop 2").text, session_text.GATEWAY_FAILED_TEXT)
         self.assertEqual(self.gateway.methods(), ["act"] * 3)
 
+    def test_a_session_reached_that_does_not_say_what_it_runs_is_never_called_unreachable(self):
+        # The gateway answered the attach: the line may say nothing was stopped, never that it was not reached.
+        for reason in (client_module.NO_RUNNING_STATE, client_module.NO_EXECUTION_GENERATION):
+            with self.subTest(reason):
+                self.gateway.results = [ActionResult(Outcome.FAILED, reason)]
+                reply = self.answer("/s stop 2")
+                self.assertEqual((reply.text, reply.outcome), (session_text.STATE_NOT_READ_TEXT, "state_not_read"))
+        self.assertEqual(session_text.STATE_NOT_READ_TEXT,
+                         "That session did not show whether a turn is running, so nothing was stopped.")
+
     def test_a_lost_stop_is_sent_again_only_to_the_same_turn_after_a_fresh_look(self):
         self.gateway.results = [STOP_LOST, STOP_TAKEN_ENDED]
         self.gateway.looks = [SAME_TURN]

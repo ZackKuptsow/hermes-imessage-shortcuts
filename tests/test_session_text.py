@@ -219,7 +219,7 @@ class FixedLinesTest(unittest.TestCase):
 
     def test_no_text_carries_markdown(self):
         lines = [value for name, value in vars(session_text).items() if name.endswith(("_TEXT", "_TEMPLATE"))]
-        self.assertEqual(len(lines), 30)
+        self.assertEqual(len(lines), 31)
         for line in lines:
             for mark in ("*", "_", "`", "#", "[", "<", "\n"):
                 with self.subTest(line=line, mark=mark):

@@ -53,6 +53,7 @@ PROMPT_IN_FLIGHT_TEXT = "That prompt is already being answered, so nothing was s
 PROMPT_NOT_OPEN_TEXT = "That prompt is not open, so nothing was sent."
 REPLY_DOES_NOT_FIT_TEXT = "An approval takes yes or no, so nothing was sent."
 SESSION_NOT_LISTED_TEXT = "That session is not on the list, so nothing was stopped."
+STATE_NOT_READ_TEXT = "That session did not show whether a turn is running, so nothing was stopped."
 STOP_IN_FLIGHT_TEXT = "That session is already being stopped, so nothing was sent."
 STOP_NOT_TAKEN_TEXT = "That session did not take the stop, so nothing was stopped."
 STOPPED_AFTER_RETRY_TEXT = "Done after a retry: stopped."
@@ -77,6 +78,7 @@ SENT_NAMES = {SentKind.ANSWER: "Your answer to question {number}", SentKind.APPR
 NOTHING_DONE_LINES = {NothingDoneReason.AT_THE_MAC: APPROVE_AT_THE_MAC_TEXT,
                       NothingDoneReason.NOT_OPEN: PROMPT_NOT_OPEN_TEXT,
                       NothingDoneReason.NOTHING_TO_STOP: NOTHING_TO_STOP_TEXT,
+                      NothingDoneReason.STATE_NOT_READ: STATE_NOT_READ_TEXT,
                       NothingDoneReason.STOP_NOT_TAKEN: STOP_NOT_TAKEN_TEXT,
                       NothingDoneReason.UNREACHABLE: GATEWAY_FAILED_TEXT}
 # The session's outcomes, grouped by the fixed words a reply chooses for an ending not the one sent

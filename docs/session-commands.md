@@ -460,6 +460,7 @@ runs it, or its guard or another check stops it, after the reply.
 | `That prompt ended when its turn stopped, before your reply settled it.` | the session reported `cancelled` |
 | `That prompt ended without an answer, before your reply settled it.` | the session reported any other word (`notify_failed`, `undelivered`, `error`, `unknown`, a `transport_` failure) |
 | `That session has no running turn, so nothing was stopped.` | the attach showed no running turn; no interrupt was sent |
+| `That session did not show whether a turn is running, so nothing was stopped.` | the gateway answered the attach, which did not say whether a turn runs or under which generation, on each of three tries; no interrupt was sent |
 | `That session did not take the stop, so nothing was stopped.` | Hermes answered the interrupt that it did not take it |
 | `That prompt is not open, so nothing was sent.` | the attach no longer listed the prompt, or Hermes answered `already_resolved` or `expired`: the answer did not land |
 | `Something went wrong handling that, so it may or may not have reached the session. Check the session at the Mac.` | nothing: an unexpected failure, which may have come after the call went out |
