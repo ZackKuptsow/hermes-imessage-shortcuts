@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import re
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -25,6 +26,9 @@ from .session_board import AnswerMode, PromptKind
 ANSWERS_FIELD = "answers"
 FIELD_NAMES = ("sender", "sent_at", "text")
 MAXIMUM_BODY_BYTES = 65_536
+# A `prompt_closed`'s optional field: the session's own word for how the wait ended.
+OUTCOME_FIELD = "outcome"
+OUTCOME_PATTERN = re.compile(r"[a-z_]{1,40}")
 QUESTION_FIELD_NAMES = ("question", "session")
 SECRET_HEADER = "X-Hermes-Secret"  # noqa: S105 -- a header name, not a secret
 SECRET_MINIMUM_LENGTH = 32
@@ -187,10 +191,17 @@ class PromptOpened:
 
 @dataclass(frozen=True)
 class PromptClosed:
-    """A switched-on session's prompt ended, answered anywhere or timed out."""
+    """A switched-on session's prompt ended, answered anywhere or timed out.
+
+    *outcome* is the session's own word for how the wait ended (Hermes's
+    `on_human_input_resolved` hook's `outcome`, as the asking plugin posts it), or empty when
+    the event carried none. It is the session's report the confirm stage reads
+    (`session_reports`); alone it never makes a reply say an action happened.
+    """
 
     session_id: str
     request_id: str
+    outcome: str = ""
 
 
 SessionEvent = SessionOn | SessionOff | PromptOpened | PromptClosed
@@ -233,6 +244,22 @@ def read_answer_mode(raw: bytes) -> AnswerMode:
         raise MalformedMessageError(f"the field {ANSWERS_FIELD!r} is neither 'choices' nor 'words'") from error
 
 
+def read_outcome(raw: bytes) -> str:
+    """A `prompt_closed` body's `outcome`: empty when the field is absent.
+
+    Raises:
+        MalformedMessageError: the field is there and is not a bounded word (OUTCOME_PATTERN).
+            The message names the field, never its value.
+    """
+    document = json.loads(raw.decode("utf-8"))
+    if OUTCOME_FIELD not in document:
+        return ""
+    value = document[OUTCOME_FIELD]
+    if not isinstance(value, str) or not OUTCOME_PATTERN.fullmatch(value):
+        raise MalformedMessageError(f"the field {OUTCOME_FIELD!r} is not a bounded word")
+    return value
+
+
 def parse_session_event(raw: bytes) -> SessionEvent:
     """Read one of the four session events out of a body, refusing anything else.
 
@@ -244,7 +271,8 @@ def parse_session_event(raw: bytes) -> SessionEvent:
             is not one of the four, a field the event takes is missing or not a string, an
             id or the profile is empty, the prompt's text holds no words, the kind is
             neither `question` nor `approval`, a `session_on`'s `answers` is there and is
-            neither `choices` nor `words`, or any field holds a NUL or a lone surrogate.
+            neither `choices` nor `words`, a `prompt_closed`'s `outcome` is there and is not a
+            bounded word (`read_outcome`), or any field holds a NUL or a lone surrogate.
             The message names the field, never its value.
     """
     event = read_string_fields(raw, ("event",))["event"]
@@ -265,4 +293,6 @@ def parse_session_event(raw: bytes) -> SessionEvent:
             raise MalformedMessageError("the field 'kind' is neither 'question' nor 'approval'") from error
     if event_type is SessionOn:
         fields[ANSWERS_FIELD] = read_answer_mode(raw)
+    if event_type is PromptClosed:
+        fields[OUTCOME_FIELD] = read_outcome(raw)
     return event_type(**fields)

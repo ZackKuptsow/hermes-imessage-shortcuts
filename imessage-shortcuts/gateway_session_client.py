@@ -89,6 +89,17 @@ WORDS_FIELD = {HERMES_APPROVAL_KIND: "command", HERMES_QUESTION_KIND: "question"
 HERMES_BATCH_METHOD = "clarify"
 LOCKED_STATUS = "ok"  # clarify.lock's answer when it took the answer (ClarifyLockStatus)
 RESOLVED_STATUS = "resolved"
+# Hermes's word for an answer, as a reply's log may carry it; anything else reads ANSWER_UNKNOWN.
+ANSWER_UNKNOWN = "unknown"
+ANSWER_WORD = re.compile(r"[a-z_]{1,40}")
+STATUS_FIELD = "status"
+# The TUI server's answer to an interrupt it took; the gateway answers with the session's handle.
+HANDLE_ANSWER = "handle"
+INTERRUPTED_STATUS = "interrupted"
+# An admission the attach's `pending` lists as the running turn (AdmissionReceipt.status).
+STARTED_STATUS = "started"
+NO_EXECUTION_GENERATION = "no_execution_generation"
+NO_RUNNING_STATE = "no_running_state"
 # The whole action, attach and answer, past which it is given up as failed.
 ACTION_TIMEOUT_SECONDS = 60
 # Hermes fires the hook the asking plugin posts from before the gateway records the prompt
@@ -96,6 +107,10 @@ ACTION_TIMEOUT_SECONDS = 60
 # looked for again after each of these pauses: eight attaches on one connection, 10 seconds in
 # all, before the read gives up. The asking plugin waits 150 seconds for its answer.
 PROMPT_WAIT_DELAYS = (0.25, 0.5, 1.0, 2.0, 2.0, 2.0, 2.25)
+# After an interrupt Hermes answered, the session is attached to again after each of these
+# pauses, on the same connection, until it shows the interrupted turn no longer running: eight
+# attaches over 10 seconds, after which the stop is reported as not confirmed.
+STOP_WAIT_DELAYS = (0.25, 0.5, 1.0, 2.0, 2.0, 2.0, 2.25)
 # Hermes's own test for a refusal code it may forward (`_bounded_reason`, hermes_cli/gateway_client.py).
 BOUNDED_REASON = re.compile(r"[A-Za-z0-9_]{1,80}")
 # Why a read found no prompt to text: fixed words, never the prompt's.
@@ -110,20 +125,63 @@ class MethodRefusedError(Exception):
 
 
 class Outcome(enum.Enum):
-    """How an action ended."""
+    """How an action ended, as far as the gateway's answers go. TAKEN is Hermes's word, never a reply's \"done\"."""
 
     AT_THE_MAC = "at_the_mac"  # the approval no longer lists session, so it is approved only at the Mac: nothing sent
-    DONE = "done"  # the gateway took the answer, the verdict or the stop
-    FAILED = "failed"  # the gateway could not be found or reached, or refused
+    FAILED = "failed"  # no action call went out: no gateway found or reached, a failed attach, an unreadable state
+    MOVED_ON = "moved_on"  # a stop's retry found the session on another turn or generation: nothing sent
     NOT_OPEN = "not_open"  # the recorded prompt is no longer open with its kind: nothing was sent
+    NOTHING_TO_STOP = "nothing_to_stop"  # the attach shows no running turn: no interrupt sent
+    REFUSED = "refused"  # the call went out and Hermes answered that it did not take it
+    TAKEN = "taken"  # the call went out and Hermes answered that it took it
+    UNKNOWN = "unknown"  # the call went out and no answer came back that can be read
+
+
+# The outcomes whose action call went out.
+SENT_OUTCOMES = frozenset({Outcome.REFUSED, Outcome.TAKEN, Outcome.UNKNOWN})
 
 
 @dataclass(frozen=True)
 class ActionResult:
-    """An action's outcome, and for a failure a bounded word on why."""
+    """What an action did, as the gateway's answers show it, and for a failure a bounded word on why.
+
+    *answer* is Hermes's own word for the action call (`resolved`, `already_resolved`, `ok`,
+    `expired`, `interrupted`; ANSWER_UNKNOWN for anything not a bounded word). For a lock,
+    *remaining* names the questions of the batch still unanswered and *saved* says a fresh
+    attach after it showed the answer saved. For a stop, *generation* and *turn* are what the
+    attach showed running, and *ended* says a later attach showed that turn no longer running.
+    """
 
     outcome: Outcome
     reason: str = ""
+    answer: str = ""
+    remaining: tuple[str, ...] = ()
+    saved: bool = False
+    generation: int | None = None
+    turn: tuple[str, ...] = ()
+    ended: bool = False
+
+    @property
+    def call_went_out(self) -> bool:
+        """Whether the action call itself was sent, whatever came of it."""
+        return self.outcome in SENT_OUTCOMES
+
+
+@dataclass(frozen=True)
+class SessionLook:
+    """What one attach showed of a session, and whether it could be had.
+
+    *open_ids* holds the ids of its open prompts and of its open batch requests; *running* is
+    the attach's own `running` when it is a bool, else None; *turn* holds the admission ids
+    of the turns its `pending` lists as started. A turn's words are never kept.
+    """
+
+    reached: bool
+    reason: str = ""
+    running: bool | None = None
+    generation: int | None = None
+    turn: tuple[str, ...] = ()
+    open_ids: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -161,7 +219,14 @@ class LockAnswer:
 
 @dataclass(frozen=True)
 class StopTurn:
-    """Interrupt the session's current turn."""
+    """Interrupt the session's current turn.
+
+    A retry names the *generation* and the *turn* the first attempt's attach showed running,
+    and reaches only that turn: an attach that shows another sends nothing (Outcome.MOVED_ON).
+    """
+
+    generation: int | None = None
+    turn: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -423,17 +488,91 @@ def the_recorded_prompt(snapshot: Any, kind: str, prompt_id: str) -> dict | None
     return matching[0]
 
 
+def answer_word(answered: dict) -> str:
+    """Hermes's `status` word in *answered*, or ANSWER_UNKNOWN when it is not a bounded word."""
+    status = answered.get(STATUS_FIELD)
+    return status if isinstance(status, str) and ANSWER_WORD.fullmatch(status) else ANSWER_UNKNOWN
+
+
+def question_ids(remaining: Any) -> tuple[str, ...]:
+    """A lock's `remaining` as question ids, or none unless it is a list of ids."""
+    if not isinstance(remaining, list) or not all(has_words(question_id) for question_id in remaining):
+        return ()
+    return tuple(remaining)
+
+
+def saved_answer(snapshot: Any, request_id: str, question_id: str) -> str | None:
+    """The answer the one batch request *request_id* the attach lists holds for *question_id* so far, or None.
+
+    Hermes lists a batch's answers locked so far under its params' `answers`
+    (`gateway/session_server_requests.py`, `open_requests`).
+    """
+    matching = [request for request in batch_requests(snapshot) if request.get("id") == request_id]
+    params = matching[0].get("params") if len(matching) == 1 else None
+    answers = params.get("answers") if isinstance(params, dict) else None
+    saved = answers.get(question_id) if isinstance(answers, dict) else None
+    return saved if isinstance(saved, str) else None
+
+
+def running_turns(snapshot: Any) -> tuple[str, ...]:
+    """The admission ids of the turns the attach's `pending` lists as started, in order; never a turn's words."""
+    pending = snapshot.get("pending") if isinstance(snapshot, dict) else None
+    if not isinstance(pending, list):
+        return ()
+    return tuple(sorted(entry["admission_id"] for entry in pending
+                        if isinstance(entry, dict) and entry.get(STATUS_FIELD) == STARTED_STATUS
+                        and has_words(entry.get("admission_id"))))
+
+
+def session_look(snapshot: Any) -> SessionLook:
+    """What an attach shows: its open prompt and batch request ids, whether a turn runs, its generation and turn."""
+    fields = snapshot if isinstance(snapshot, dict) else {}
+    prompts = fields.get("prompts")
+    prompt_ids = {prompt["prompt_id"] for prompt in (prompts if isinstance(prompts, list) else ())
+                  if isinstance(prompt, dict) and has_words(prompt.get("prompt_id"))}
+    request_ids = {request["id"] for request in batch_requests(snapshot) if has_words(request.get("id"))}
+    running, generation = fields.get("running"), fields.get("execution_generation")
+    return SessionLook(reached=True, running=running if isinstance(running, bool) else None,
+                       generation=generation if type(generation) is int else None, turn=running_turns(snapshot),
+                       open_ids=frozenset(prompt_ids | request_ids))
+
+
+def interrupt_taken(answered: dict, generation: int) -> bool:
+    """Whether Hermes's answer to `session.interrupt` says it took the stop for *generation*.
+
+    The gateway answers with the session's handle (`asdict(SessionHandle)`,
+    `gateway/session_controls.py` `interrupt`), after refusing a stale generation; Hermes's TUI
+    server answers `interrupted` or `not_interrupted` instead. Either is read; nothing else
+    counts as taken.
+    """
+    if STATUS_FIELD in answered:
+        return answered[STATUS_FIELD] == INTERRUPTED_STATUS
+    answered_generation = answered.get("execution_generation")
+    return type(answered_generation) is int and answered_generation == generation
+
+
+@dataclass
+class ActionProgress:
+    """How far one action got, read when it raised: whether its call went out, and what its attach showed."""
+
+    went_out: bool = False
+    generation: int | None = None
+    turn: tuple[str, ...] = ()
+
+
 class GatewaySessionClient:
     """Acts on one switched-on session through the gateway's client protocol."""
 
     def __init__(self, *, find_endpoint: Callable[[str], Any] = find_hermes_endpoint,
                  connect: Callable[[Any], AbstractAsyncContextManager[Any]] = connect_hermes_gateway,
                  prompt_wait_delays: tuple[float, ...] = PROMPT_WAIT_DELAYS,
-                 redact: Callable[[str], str] = hermes_display_redaction):
+                 redact: Callable[[str], str] = hermes_display_redaction,
+                 stop_wait_delays: tuple[float, ...] = STOP_WAIT_DELAYS):
         self._connect = connect
         self._find_endpoint = find_endpoint
         self._prompt_wait_delays = prompt_wait_delays
         self._redact = redact
+        self._stop_wait_delays = stop_wait_delays
 
     def read_new_prompt(self, target: SessionTarget, kind: str, numbered: frozenset[str]) -> PromptRead:
         """What *target* has newly opened of *kind*, not under an id in *numbered*. Blocking: call it off the loop.
@@ -479,24 +618,30 @@ class GatewaySessionClient:
         return PromptRead(prompts) if prompts is not None else PromptRead((), UNUSABLE_PROMPT)
 
     def act(self, target: SessionTarget, action: SessionAction) -> ActionResult:
-        """Carry out *action* on *target*. Blocking: call it off the event loop (`asyncio.to_thread`)."""
+        """Carry out *action* on *target*. Blocking: call it off the event loop (`asyncio.to_thread`).
+
+        A failure before the action call went out is FAILED, and nothing reached the session;
+        one after it is UNKNOWN, since the call may have landed.
+        """
         try:
             endpoint = self._find_endpoint(target.profile)
         except (OSError, TimeoutError, ValueError) as error:
             return ActionResult(Outcome.FAILED, failure_reason(error))
+        progress = ActionProgress()
         try:
-            return asyncio.run(self._act(endpoint, target.session_id, action))
+            return asyncio.run(self._act(endpoint, target.session_id, action, progress))
         except (OSError, TimeoutError, ValueError) as error:
             # Hermes's client errors (GatewayClientError and GatewayRPCError) are ValueErrors.
-            return ActionResult(Outcome.FAILED, failure_reason(error))
+            outcome = Outcome.UNKNOWN if progress.went_out else Outcome.FAILED
+            return ActionResult(outcome, failure_reason(error), generation=progress.generation, turn=progress.turn)
 
-    async def _act(self, endpoint: Any, session_id: str, action: SessionAction) -> ActionResult:
+    async def _act(self, endpoint: Any, session_id: str, action: SessionAction, progress: ActionProgress) -> ActionResult:
         async with asyncio.timeout(ACTION_TIMEOUT_SECONDS), self._connect(endpoint) as client:
             snapshot = await send(client, METHOD_ATTACH, session_id=session_id, omit_messages=True)
             if isinstance(action, StopTurn):
-                return await self._interrupt(client, session_id, snapshot)
+                return await self._interrupt(client, session_id, snapshot, action, progress)
             if isinstance(action, (LockAnswer, LockChoice)):
-                return await self._lock(client, snapshot, action)
+                return await self._lock(client, session_id, snapshot, action, progress)
             kind = HERMES_APPROVAL_KIND if isinstance(action, AnswerApproval) else HERMES_QUESTION_KIND
             prompt = the_recorded_prompt(snapshot, kind, action.prompt_id)
             if prompt is None:
@@ -507,23 +652,30 @@ class GatewaySessionClient:
                 if action.approve and not may_be_approved_by_text(prompt):
                     return ActionResult(Outcome.AT_THE_MAC)  # checked again on this attach, not only at the text
                 choice = CHOICE_ONCE if action.approve else CHOICE_DENY
+                progress.went_out = True
                 answered = await send(client, METHOD_ANSWER_APPROVAL, **ids, choice=choice)
             else:
                 answer = (action.words if isinstance(action, AnswerQuestion)
                           else picked_choice(prompt, action.choice, action.choice_count))
                 if answer is None:
                     return ActionResult(Outcome.NOT_OPEN)
+                progress.went_out = True
                 answered = await send(client, METHOD_ANSWER_QUESTION, **ids, answer=answer)
-        resolved = isinstance(answered, dict) and answered.get("status") == RESOLVED_STATUS
-        return ActionResult(Outcome.DONE if resolved else Outcome.NOT_OPEN)
+        if not isinstance(answered, dict):
+            return ActionResult(Outcome.UNKNOWN, answer=ANSWER_UNKNOWN)
+        resolved = answered.get("status") == RESOLVED_STATUS
+        return ActionResult(Outcome.TAKEN if resolved else Outcome.REFUSED, answer=answer_word(answered))
 
     @staticmethod
-    async def _lock(client: Any, snapshot: Any, action: LockAnswer | LockChoice) -> ActionResult:
+    async def _lock(client: Any, session_id: str, snapshot: Any, action: LockAnswer | LockChoice,
+                    progress: ActionProgress) -> ActionResult:
         """Lock one batch question's answer, while the attach still lists its request with that question.
 
         A pick's answer is the choice's string from this same attach (`picked_choice`). Hermes
         keeps a lock editable until the last question of the request is locked, so a second
-        answer to the same question while the request is open replaces the first.
+        answer to the same question while the request is open replaces the first. A lock that
+        leaves questions unanswered is looked at again with a fresh attach, which says whether
+        the request now holds this answer (`saved_answer`).
         """
         question = the_recorded_batch_question(snapshot, action.request_id, action.question_id)
         if question is None:
@@ -532,18 +684,77 @@ class GatewaySessionClient:
                   else picked_choice(question, action.choice, action.choice_count))
         if answer is None:
             return ActionResult(Outcome.NOT_OPEN)
+        progress.went_out = True
         locked = await send(client, METHOD_LOCK_ANSWER, request_id=action.request_id,
                             question_id=action.question_id, answer=answer)
-        taken = isinstance(locked, dict) and locked.get("status") == LOCKED_STATUS
-        return ActionResult(Outcome.DONE if taken else Outcome.NOT_OPEN)
+        if not isinstance(locked, dict):
+            return ActionResult(Outcome.UNKNOWN, answer=ANSWER_UNKNOWN)
+        if locked.get("status") != LOCKED_STATUS:
+            return ActionResult(Outcome.REFUSED, answer=answer_word(locked))
+        remaining = question_ids(locked.get("remaining"))
+        saved = False
+        if remaining:
+            try:
+                fresh = await send(client, METHOD_ATTACH, session_id=session_id, omit_messages=True)
+            except (OSError, TimeoutError, ValueError):
+                fresh = None  # Hermes took the lock; only the look that would confirm it failed
+            saved = saved_answer(fresh, action.request_id, action.question_id) == answer
+        return ActionResult(Outcome.TAKEN, answer=answer_word(locked), remaining=remaining, saved=saved)
 
-    @staticmethod
-    async def _interrupt(client: Any, session_id: str, snapshot: Any) -> ActionResult:
-        generation = snapshot.get("execution_generation") if isinstance(snapshot, dict) else None
-        if type(generation) is not int:
-            return ActionResult(Outcome.FAILED, "no_execution_generation")
-        await send(client, METHOD_INTERRUPT, session_id=session_id, execution_generation=generation)
-        return ActionResult(Outcome.DONE)
+    async def _interrupt(self, client: Any, session_id: str, snapshot: Any, action: StopTurn,
+                         progress: ActionProgress) -> ActionResult:
+        """Interrupt the turn the attach shows running, and look until it has ended.
+
+        No interrupt goes to a session the attach shows with no running turn, or whose attach
+        does not say; a retry (a StopTurn naming a generation) reaches only the turn it names.
+        """
+        look = session_look(snapshot)
+        progress.generation, progress.turn = look.generation, look.turn
+        if action.generation is not None and (look.running is not True or look.generation != action.generation
+                                              or look.turn != action.turn):
+            return ActionResult(Outcome.MOVED_ON, generation=look.generation, turn=look.turn)
+        if look.running is False:
+            return ActionResult(Outcome.NOTHING_TO_STOP, generation=look.generation, turn=look.turn)
+        if look.running is not True:
+            return ActionResult(Outcome.FAILED, NO_RUNNING_STATE)
+        if look.generation is None:
+            return ActionResult(Outcome.FAILED, NO_EXECUTION_GENERATION)
+        progress.went_out = True
+        answered = await send(client, METHOD_INTERRUPT, session_id=session_id, execution_generation=look.generation)
+        if not isinstance(answered, dict):
+            return ActionResult(Outcome.UNKNOWN, answer=ANSWER_UNKNOWN, generation=look.generation, turn=look.turn)
+        word = answer_word(answered) if STATUS_FIELD in answered else HANDLE_ANSWER
+        if not interrupt_taken(answered, look.generation):
+            return ActionResult(Outcome.REFUSED, answer=word, generation=look.generation, turn=look.turn)
+        ended = await self._turn_ended(client, session_id, look.turn)
+        return ActionResult(Outcome.TAKEN, answer=word, generation=look.generation, turn=look.turn, ended=ended)
+
+    async def _turn_ended(self, client: Any, session_id: str, turn: tuple[str, ...]) -> bool:
+        """Whether a later attach, after each pause of the stop's wait, shows *turn* no longer running."""
+        for pause in self._stop_wait_delays:
+            await asyncio.sleep(pause)
+            try:
+                later = session_look(await send(client, METHOD_ATTACH, session_id=session_id, omit_messages=True))
+            except (OSError, TimeoutError, ValueError):
+                return False  # the interrupt was taken; only the look that would confirm it failed
+            if later.running is False or (turn and later.turn != turn):
+                return True
+        return False
+
+    def look(self, target: SessionTarget) -> SessionLook:
+        """One fresh attach to *target*, sending nothing else. Blocking: call it off the event loop."""
+        try:
+            endpoint = self._find_endpoint(target.profile)
+        except (OSError, TimeoutError, ValueError) as error:
+            return SessionLook(reached=False, reason=failure_reason(error))
+        try:
+            return asyncio.run(self._look(endpoint, target.session_id))
+        except (OSError, TimeoutError, ValueError) as error:
+            return SessionLook(reached=False, reason=failure_reason(error))
+
+    async def _look(self, endpoint: Any, session_id: str) -> SessionLook:
+        async with asyncio.timeout(ACTION_TIMEOUT_SECONDS), self._connect(endpoint) as client:
+            return session_look(await send(client, METHOD_ATTACH, session_id=session_id, omit_messages=True))
 
 
 # The listener's client: Hermes's discovery and Hermes's own client.
@@ -553,6 +764,11 @@ DEFAULT_CLIENT = GatewaySessionClient()
 def act_on_session(target: SessionTarget, action: SessionAction) -> ActionResult:
     """Carry out *action* on *target* with Hermes's client. Blocking: call it off the event loop."""
     return DEFAULT_CLIENT.act(target, action)
+
+
+def look_at_session(target: SessionTarget) -> SessionLook:
+    """One fresh attach to *target* with Hermes's client, sending nothing else. Blocking: call it off the loop."""
+    return DEFAULT_CLIENT.look(target)
 
 
 def read_new_prompt(target: SessionTarget, kind: str, numbered: frozenset[str]) -> PromptRead:

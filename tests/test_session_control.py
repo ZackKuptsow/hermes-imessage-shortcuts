@@ -9,16 +9,18 @@ import asyncio
 import unittest
 from types import SimpleNamespace
 
+from session_stand_ins import FAST, PROMPT_GONE
 from support import plugin_module
 
 client_module = plugin_module("gateway_session_client")
 session_board = plugin_module("session_board")
 session_control = plugin_module("session_control")
+session_reports = plugin_module("session_reports")
 session_text = plugin_module("session_text")
 
 APPROVAL = session_board.PromptKind.APPROVAL
 QUESTION = session_board.PromptKind.QUESTION
-DONE = client_module.ActionResult(client_module.Outcome.DONE)
+TAKEN = client_module.ActionResult(client_module.Outcome.TAKEN, answer="resolved")
 NOT_OPEN = client_module.ActionResult(client_module.Outcome.NOT_OPEN)
 FAILED = client_module.ActionResult(client_module.Outcome.FAILED, "OSError")
 
@@ -26,7 +28,7 @@ FAILED = client_module.ActionResult(client_module.Outcome.FAILED, "OSError")
 class RecordingAct:
     """Stands in for the gateway client: records each (target, action), answers with *result*."""
 
-    def __init__(self, result=DONE):
+    def __init__(self, result=TAKEN):
         self.calls: list[tuple[object, object]] = []
         self.result = result
 
@@ -48,7 +50,10 @@ class SessionControlTest(unittest.TestCase):
         self.act = RecordingAct()
 
     def answer(self, text: str):
-        return asyncio.run(session_control.answer_session_text(text, self.board, self.act))
+        # The look after an action finds the prompt gone: the session agrees whatever Hermes took.
+        calls = session_control.session_confirm.SessionCalls(act=self.act, look=lambda target: PROMPT_GONE)
+        return asyncio.run(session_control.answer_session_text(text, self.board, calls,
+                                                               session_reports.PromptReports(), timing=FAST))
 
     # --- reading the board ---------------------------------------------------------------
 
@@ -77,6 +82,40 @@ class SessionControlTest(unittest.TestCase):
     def test_yes_and_no_are_words_to_a_question(self):
         self.answer("/s 1 yes")
         self.assertEqual(self.act.calls[0][1], client_module.AnswerQuestion(prompt_id="clarify-a", words="yes"))
+
+    # --- the sanitize stage runs before the grammar ------------------------------------------
+
+    def test_hidden_characters_are_stripped_before_the_grammar_reads_the_text(self):
+        # Each built from its code point: an escape would put the character in the compiled file.
+        zero_width_space, soft_hyphen, right_to_left = chr(0x200B), chr(0xAD), chr(0x202E)
+        byte_order_mark, zero_width_joiner = chr(0xFEFF), chr(0x200D)
+        self.answer(f"/s 1{zero_width_space} Use the{soft_hyphen} main{right_to_left} branch.{byte_order_mark}")
+        self.answer(f"/s 2 yes{zero_width_joiner}")
+        self.assertEqual([action for _, action in self.act.calls], [
+            client_module.AnswerQuestion(prompt_id="clarify-a", words="Use the main branch."),
+            client_module.AnswerApproval(prompt_id="approval-b", approve=True)])
+
+    def test_a_text_that_is_no_session_command_once_sanitized_gets_help(self):
+        reply = self.answer("/s\t1 yes")
+        self.assertEqual((reply.text, reply.outcome), (session_text.HELP_TEXT, "help"))
+        self.assertEqual(self.act.calls, [])
+
+    def test_a_words_answer_over_the_cap_is_refused_whole_and_nothing_is_sent(self):
+        for text in ("/s 1 " + "x" * 1001, "/s 1 " + "y" * 600 + "\n" + "z" * 400):
+            with self.subTest(length=len(text)):
+                reply = self.answer(text)
+                self.assertEqual((reply.text, reply.outcome), (session_text.ANSWER_TOO_LONG_TEXT, "too_long"))
+        self.assertEqual(self.act.calls, [])
+
+    def test_the_cap_counts_what_is_left_once_sanitized(self):
+        self.answer("/s 1 " + "x" * 1000 + chr(0x200B) * 5)
+        self.assertEqual(self.act.calls[0][1], client_module.AnswerQuestion(prompt_id="clarify-a", words="x" * 1000))
+
+    def test_a_batch_questions_words_are_capped_too(self):
+        self.open_batch()
+        reply = self.answer("/s 3 " + "x" * 1001)
+        self.assertEqual(reply.text, session_text.ANSWER_TOO_LONG_TEXT)
+        self.assertEqual(self.act.calls, [])
 
     # --- a batch question is locked, by its request id and its own qid -----------------------
 
@@ -151,6 +190,7 @@ class SessionControlTest(unittest.TestCase):
     # --- stopping -------------------------------------------------------------------------
 
     def test_stop_interrupts_that_session_of_the_list(self):
+        self.act.result = client_module.ActionResult(client_module.Outcome.TAKEN, answer="handle", ended=True)
         reply = self.answer("/s stop 2")
         self.assertEqual((reply.text, reply.outcome), (session_text.STOPPED_TEXT, "stopped"))
         self.assertEqual(self.act.calls, [(client_module.SessionTarget(profile="coder", session_id="local-two"),
@@ -175,19 +215,28 @@ class SessionControlTest(unittest.TestCase):
                           self.board.prompts_of("local-two")), before)
         self.assertIsNone(self.board.session_for("local-three"))
 
-    def test_the_gateway_action_runs_off_the_event_loop(self):
+    def test_the_gateway_action_and_the_look_run_off_the_event_loop(self):
         loop_threads = []
 
-        def act(target, action):
+        def where() -> str:
             try:
                 asyncio.get_running_loop()
-                loop_threads.append("on the loop")
+                return "on the loop"
             except RuntimeError:
-                loop_threads.append("off the loop")
-            return DONE
+                return "off the loop"
 
-        asyncio.run(session_control.answer_session_text("/s 1 Use main", self.board, act))
-        self.assertEqual(loop_threads, ["off the loop"])
+        def act(target, action):
+            loop_threads.append(("act", where()))
+            return TAKEN
+
+        def look(target):
+            loop_threads.append(("look", where()))
+            return PROMPT_GONE
+
+        calls = session_control.session_confirm.SessionCalls(act=act, look=look)
+        asyncio.run(session_control.answer_session_text("/s 1 Use main", self.board, calls,
+                                                        session_reports.PromptReports(), timing=FAST))
+        self.assertEqual(loop_threads, [("act", "off the loop"), ("look", "off the loop")])
 
 
 if __name__ == "__main__":

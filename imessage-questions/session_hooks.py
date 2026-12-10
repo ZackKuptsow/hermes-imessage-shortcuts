@@ -76,15 +76,15 @@ class SessionHooks:
         event = prompt_opened(session_id, request_id, prompt_kind, prompt)
         self._worker.submit(lambda: self._post(settings, event))
 
-    def on_human_input_resolved(self, request_id: str = "", **kwargs: object) -> None:
-        """The wait ended: close the prompt if its open was posted, and end any delayed question."""
+    def on_human_input_resolved(self, request_id: str = "", outcome: object = "", **kwargs: object) -> None:
+        """The wait ended: close the prompt, with Hermes's outcome for it, if its open was posted; end any delayed question."""
         with self._lock:
             opened = self._opened.pop(request_id, None)
         if opened is not None:
             session_id, settings = opened
-            event = prompt_closed(session_id, request_id)
+            event = prompt_closed(session_id, request_id, outcome)
             self._worker.submit(lambda: self._post(settings, event))
-        self._questions.on_human_input_resolved(request_id=request_id, **kwargs)
+        self._questions.on_human_input_resolved(request_id=request_id, outcome=outcome, **kwargs)
 
     def on_session_finalize(self, session_id: str = "", **_: object) -> None:
         """A session ended: if it was switched on, it is switched off and the listener told."""

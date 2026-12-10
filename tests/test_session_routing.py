@@ -161,13 +161,14 @@ class SessionRoutingTest(SessionHarness):
         await self.post_and_settle(adapter, f"/s 1 {ANSWER}")
         self.assertEqual(self.sent_texts(), [self.session_text.GATEWAY_FAILED_TEXT])
 
-    async def test_an_unexpected_failure_texts_the_fixed_line_and_logs_its_type_alone(self):
+    async def test_an_unexpected_failure_texts_the_unsure_line_and_logs_its_type_alone(self):
+        # It may come after the action call went out, so the line never says nothing was done.
         adapter = await self.start_adapter()
         await self.switched_on_with_a_question()
         self.action_result = RuntimeError(f"{ANSWER} {SESSION_ID}")
         with self.assertLogs("imessage_shortcuts", level="ERROR") as logged:
             await self.post_and_settle(adapter, f"/s 1 {ANSWER}")
-        self.assertEqual(self.sent_texts(), [self.session_text.GATEWAY_FAILED_TEXT])
+        self.assertEqual(self.sent_texts(), [self.session_text.UNSURE_TEXT])
         self.assertEqual(len(logged.output), 1)
         self.assertIn("RuntimeError", logged.output[0])
         self.assertNotIn(ANSWER, logged.output[0])

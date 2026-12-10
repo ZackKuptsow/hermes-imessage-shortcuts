@@ -21,17 +21,19 @@ import asyncio
 import unittest
 from types import SimpleNamespace
 
+from session_stand_ins import FAST, PROMPT_GONE
 from support import plugin_module
 from test_session_gateway_client import GENERATION, SESSION_ID, TARGET, FakeGateway, approval, clarify
 
 client_module = plugin_module("gateway_session_client")
 session_board = plugin_module("session_board")
 session_control = plugin_module("session_control")
+session_reports = plugin_module("session_reports")
 session_text = plugin_module("session_text")
 
 APPROVAL = session_board.PromptKind.APPROVAL
 AT_THE_MAC = client_module.Outcome.AT_THE_MAC
-DONE = client_module.Outcome.DONE
+TAKEN = client_module.Outcome.TAKEN
 ESCALATED = ["once", "deny", "session", "always"]  # the guard was unsure: a person is asked as under manual
 ESCALATED_NOT_ALWAYS = ["once", "deny", "session"]  # allow_permanent false for another reason
 ONE_RUN_ONLY = ["once", "deny"]  # the guard refused it (smart_denied), or another one-run-only prompt
@@ -109,7 +111,7 @@ class ApproveAtAnswerTimeTest(unittest.TestCase):
         for choices in (ONE_RUN_ONLY, ..., "garbage"):
             with self.subTest(choices=choices):
                 gateway = FakeGateway([approval_with(choices)])
-                self.assertEqual(self.act(gateway, approve=False).outcome, DONE)
+                self.assertEqual(self.act(gateway, approve=False).outcome, TAKEN)
                 self.assertEqual(gateway.calls[-1], ("approval.respond", {
                     "session_id": SESSION_ID, "execution_generation": GENERATION, "prompt_id": "approval-1",
                     "choice": "deny"}))
@@ -118,7 +120,7 @@ class ApproveAtAnswerTimeTest(unittest.TestCase):
         for choices in (ESCALATED, ESCALATED_NOT_ALWAYS):
             with self.subTest(choices=choices):
                 gateway = FakeGateway([approval_with(choices)])
-                self.assertEqual(self.act(gateway, approve=True).outcome, DONE)
+                self.assertEqual(self.act(gateway, approve=True).outcome, TAKEN)
                 self.assertEqual(gateway.methods(), ["session.resume", "approval.respond"])
                 self.assertEqual(gateway.calls[-1][1]["choice"], "once")
 
@@ -135,7 +137,7 @@ def board_with_approval(approvable_by_text: bool):
 class RecordingAct:
     """Stands in for the gateway client's act: records each action, answers with *result*."""
 
-    def __init__(self, result=client_module.ActionResult(DONE)):
+    def __init__(self, result=client_module.ActionResult(TAKEN)):
         self.actions: list[object] = []
         self.result = result
 
@@ -164,7 +166,10 @@ class BoardTest(unittest.TestCase):
 
 class ReplyTest(unittest.TestCase):
     def answer(self, board, text: str, act: RecordingAct):
-        return asyncio.run(session_control.answer_session_text(text, board, act))
+        # The look after an action finds the prompt gone: the session agrees whatever Hermes took.
+        calls = session_control.session_confirm.SessionCalls(act=act, look=lambda target: PROMPT_GONE)
+        return asyncio.run(session_control.answer_session_text(text, board, calls, session_reports.PromptReports(),
+                                                               timing=FAST))
 
     def test_yes_on_an_approval_recorded_as_not_approvable_sends_nothing_not_even_an_attach(self):
         act = RecordingAct()

@@ -64,10 +64,26 @@ class SessionHarness(AdapterHarness):
         self.client_module = plugin_module("gateway_session_client")
         self.session_text = plugin_module("session_text")
         self.actions: list[tuple[object, object]] = []
-        self.action_result = self.client_module.ActionResult(self.client_module.Outcome.DONE)
+        # Hermes took it, and a stop's turn was seen to end: the look afterwards (the stand-in
+        # gateway, which `act` settles as Hermes would) then confirms it.
+        self.action_result = self.client_module.ActionResult(self.client_module.Outcome.TAKEN, answer="resolved",
+                                                             ended=True)
         act_patch = mock.patch.object(self.client_module, "act_on_session", self.act)
         act_patch.start()
         self.addCleanup(act_patch.stop)
+        # No pause and no wait in a bounded wait, and a report store of this test's own.
+        session_confirm = plugin_module("session_confirm")
+        timing_patch = mock.patch.object(session_confirm, "TIMING", session_confirm.Timing(
+            attempt_pauses=(0, 0), report_wait_seconds=0.0, report_poll_seconds=0.0))
+        timing_patch.start()
+        self.addCleanup(timing_patch.stop)
+        session_reports = plugin_module("session_reports")
+        reports_patch = mock.patch.object(session_reports, "REPORTS", session_reports.PromptReports())
+        reports_patch.start()
+        self.addCleanup(reports_patch.stop)
+        retry_pause_patch = mock.patch.object(self.adapter_module, "REPLY_RETRY_PAUSE_SECONDS", 0)
+        retry_pause_patch.start()
+        self.addCleanup(retry_pause_patch.stop)
         # The gateway the listener reads a prompt's own words from: a stand-in, never a socket.
         self.gateway = FakeGateway(prompts=[])
         self.gateway_prompts = self.gateway.answers["session.resume"]["prompts"]
@@ -124,7 +140,19 @@ class SessionHarness(AdapterHarness):
         self.actions.append((target, action))
         if isinstance(self.action_result, Exception):
             raise self.action_result
+        if self.action_result.outcome is self.client_module.Outcome.TAKEN:
+            self.settle_at_the_gateway(action)
         return self.action_result
+
+    def settle_at_the_gateway(self, action) -> None:
+        """What Hermes does with an answer it took: the prompt, or a batch its last lock settled, leaves the attach."""
+        if isinstance(action, (self.client_module.LockAnswer, self.client_module.LockChoice)):
+            if not self.action_result.remaining:
+                self.gateway_requests[:] = [request for request in self.gateway_requests
+                                            if request["id"] != action.request_id]
+        elif hasattr(action, "prompt_id"):
+            self.gateway_prompts[:] = [prompt for prompt in self.gateway_prompts
+                                       if prompt["prompt_id"] != action.prompt_id]
 
     async def event(self, payload: object = None, secret: str | None = QUESTION_SECRET,
                     raw: bytes | None = None) -> tuple[int, str | None, bytes]:
@@ -511,6 +539,25 @@ class SessionRouteTest(SessionHarness):
                              "5550100199", "010-0199", ZACK_EMAIL, QUESTION_SECRET, SECRET):
                 with self.subTest(message=message, kept_out=kept_out):
                     self.assertNotIn(kept_out, message)
+
+    async def test_a_closed_prompts_outcome_word_is_logged_beside_the_events_kind(self):
+        await self.start_adapter()
+        await self.event(session_on())
+        await self.prompt_opens()
+        with self.assertLogs("imessage_shortcuts", level="INFO") as logged:
+            status = (await self.event({**prompt_closed(), "outcome": "timed_out"}))[0]
+        self.assertEqual(status, 202)
+        self.assertIn("[imessage_shortcuts] took a session event: prompt_closed (timed_out)",
+                      [record.getMessage() for record in logged.records])
+
+    async def test_a_closed_prompt_with_no_outcome_is_logged_by_its_kind_alone(self):
+        await self.start_adapter()
+        await self.event(session_on())
+        await self.prompt_opens()
+        with self.assertLogs("imessage_shortcuts", level="INFO") as logged:
+            await self.event(prompt_closed())
+        self.assertIn("[imessage_shortcuts] took a session event: prompt_closed",
+                      [record.getMessage() for record in logged.records])
 
 
 if __name__ == "__main__":

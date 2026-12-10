@@ -118,15 +118,26 @@ Case does not matter, and a phone's `.`, `!` or `?` after `yes`, `no`, a choice'
 | `/s 4 no` | denies prompt 4, when prompt 4 is an approval, of either kind |
 | `/s 3 2` | picks choice 2 of prompt 3, when prompt 3 is a question whose text listed a choice 2, in either mode |
 | `/s 3 your words` | answers prompt 3 with your words, only in a session switched on with `/text on words` (`yes` and `no` are words there; a bare number is a pick) |
-| `/s stop 2` | stops session 2 of the list (interrupts its current turn) |
+| `/s stop 2` | stops session 2 of the list (interrupts its current turn, when the session shows one running) |
 
 A pick is a bare whole number from 1 to the number of choices the question's text listed. For a
 question of a batch, a second pick or answer while the batch is open replaces the first.
 Anything else beginning `/s` gets one line of help. A prompt number that is not open, a reply
 that does not fit the prompt (words to an approval), a yes to an approval only the Mac can
 approve, a number past a question's choices, words to a question in a choices-only session, any
-reply to a question with no choices in a choices-only session, or a session number that is not
-on the list gets one fixed line, and nothing is sent to the session: not even an attach.
+reply to a question with no choices in a choices-only session, a words answer longer than 1,000
+characters, a reply to a prompt whose earlier reply is still being carried out, or a session
+number that is not on the list gets one fixed line, and nothing is sent to the session: not
+even an attach.
+
+Before any of that is read, the text loses its hidden characters: every control character but a
+newline, every format character (zero-width characters, bidirectional controls, tag characters,
+the byte-order mark) and the variation-selector supplement (`session_sanitize.py`). They are
+stripped, not refused, so `/s 3 1` with a zero-width space after the `1` still picks choice 1,
+and an answer in words reaches the session without them. A words answer longer than 1,000
+characters after that is refused whole rather than cut: a cut answer would send words you did
+not type. Which texts are session commands is still decided on the text as it arrived, so a
+hidden character before `/s` leaves the text to take the path any other text takes.
 
 What a text cannot do: approve a command Hermes's guard refused, approve a command "for the
 session" or "always", send a session a new instruction, start a session, switch one on, change
@@ -187,9 +198,11 @@ same forced redaction, numbered from 1; the first may carry Hermes's own `(Recom
   `That session takes only a choice's number, like /s 3 1, so nothing was sent.`; `That
   question has no choice with that number, so nothing was sent.`; `That question offers no
   choices and its session takes no words, so it waits at the Mac and nothing was sent.`; `That
-  session is not on the list, so nothing was stopped.`; `The gateway at the Mac could not be
-  reached or refused, so nothing was done.`; and `Done: answered.` (a pick too),
-  `Done: approved once.`, `Done: denied.`, `Done: stopped.`
+  session is not on the list, so nothing was stopped.`; `That answer is longer than 1,000
+  characters, so nothing was sent.`; `That prompt is already being answered, so nothing was
+  sent.`; `That session is already being stopped, so nothing was sent.`
+- The replies to an action, each saying only what was confirmed, are listed with what each
+  confirms under [What each reply confirms](#what-each-reply-confirms).
 
 ## The board
 
@@ -212,11 +225,15 @@ prompt that has closed cannot land on a later one. A gateway restart empties the
 {"event": "session_off", "session_id": "<id>"}
 {"event": "prompt_opened", "session_id": "<id>", "request_id": "<id>", "kind": "question", "text": "<redacted question>"}
 {"event": "prompt_opened", "session_id": "<id>", "request_id": "<id>", "kind": "approval", "text": "<redacted command>"}
-{"event": "prompt_closed", "session_id": "<id>", "request_id": "<id>"}
+{"event": "prompt_closed", "session_id": "<id>", "request_id": "<id>", "outcome": "submitted"}
 ```
 
 `profile` is the Hermes profile that runs the session (`default` for the root profile), and
-`request_id` is the poster's own id for the prompt. `answers` is the session's answer mode,
+`request_id` is the poster's own id for the prompt. `outcome` is Hermes's word for how the
+prompt's wait ended, which the reply that answered it reads
+([What each reply confirms](#what-each-reply-confirms)): the asking plugin posts it as a word of
+1 to 40 lowercase letters and underscores, or `unknown`; a `prompt_closed` without it is taken,
+and any other value is a `400` that changes nothing. `answers` is the session's answer mode,
 `choices` (`/text on`) or `words` (`/text on words`); a `session_on` without it is `choices`,
 any other value is a `400` that changes nothing, and a `session_on` for a session already on
 takes the new mode and keeps its number and its open prompts. A blank `label` is taken (the
@@ -260,9 +277,11 @@ A command that acts goes to `gateway_session_client.py`, off the gateway's event
 finds the gateway that serves the session's profile through Hermes's own discovery (which
 never starts a gateway), attaches with Hermes's own client
 (`hermes_cli.gateway_client.connect_gateway`, a single-use ticket naming that profile, never
-a host-wide one), and sends `session.resume`, then exactly one of `clarify.respond`,
-`clarify.lock`, `approval.respond` (`once` or `deny`) or `session.interrupt`. That list of
-five is closed in the code, and a test fails if `prompt.submit`, `session.steer`,
+a host-wide one), and sends `session.resume`, then at most one of `clarify.respond`,
+`clarify.lock`, `approval.respond` (`once` or `deny`) or `session.interrupt`; what follows to
+confirm it sends `session.resume` alone, and a retry sends the same action once more
+([What each reply confirms](#what-each-reply-confirms)). That list of five is closed in the
+code, and a test fails if `prompt.submit`, `session.steer`,
 `session.redirect` or `session.create` appears anywhere in the plugin. A reply answers only
 the prompt whose `prompt_id` the board recorded with its number, and only while the attach
 still shows that prompt open with the recorded kind; otherwise nothing is sent and you get
@@ -279,10 +298,11 @@ the attach. A `/s 4 no` is sent to either kind while it is open.
 A question of a batch is answered with `clarify.lock`, carrying the recorded request id, the
 question's recorded `qid` and the answer, and only while the attach still lists that request
 under `open_requests` with that `qid` (`gateway/session_clarify_lock.py`; Hermes lets only a
-viewer attached to the session lock, which the plugin's attach is). Hermes answers `ok`, and
-`Done: answered.` comes back; `expired` (the wait ended first), or a request no longer
-listed, gets the not-open line with nothing more sent. Hermes keeps each answer editable until
-the last question of the batch is locked, so a second `/s 5 ...` while the batch is open
+viewer attached to the session lock, which the plugin's attach is). Hermes answers `ok` with the
+questions still unanswered, and the reply says the answer was saved or done as [What each reply
+confirms](#what-each-reply-confirms) sets out; `expired` (the wait ended first), or a request no
+longer listed, gets the not-open line with nothing more sent. Hermes keeps each answer editable
+until the last question of the batch is locked, so a second `/s 5 ...` while the batch is open
 replaces the first; the lock that leaves no question unanswered settles the whole batch as
 submitted, and Hermes withdraws the card from every other viewer (read in source,
 `gateway/session_server_requests.py:202-208`). No response frame is ever sent to a server
@@ -388,43 +408,132 @@ picking several takes the Mac. One gap is Hermes's, not the plugin's: a pending 
 profile's redaction is off, the pick sends the redacted label, as an attached TUI would, and
 the session reads that label rather than its raw choice.
 
+## What each reply confirms
+
+Zack's rulings of 2026-12-09, during the live trial: a reply comes only after the action has
+taken place, and never says or implies it ran unless the session confirmed it; when something
+broke, was retried or is unsure, the reply says that instead. The design note is
+[2026-12-09-session-replies-after-confirmation-design.md](superpowers/specs/2026-12-09-session-replies-after-confirmation-design.md).
+
+Every `/s` text passes these stages in this order, and a test per command fails when one moves
+(`tests/test_session_reply_order.py`): the listener's checks (loopback, serving, the Shortcut's
+secret, the body, the allow list, an empty text, a duplicate delivery); the sanitize stage
+([What a text can do](#what-a-text-can-do)); at most one action, through the closed list of
+five methods; its confirmation; the reply, composed from that confirmation and never from the
+intent; and one send.
+
+A line that says an action happened needs both Hermes's own answer to the call that it took it
+and a look at the session afterwards that agrees:
+
+- An answer or an approval: Hermes answers `resolved` (`gateway/session_pending_controls.py`,
+  `respond`). The look is the session's own report of how the wait ended, the `outcome` the
+  asking plugin adds to `prompt_closed`, waited for up to 5 seconds; it must be `once` for an
+  approval, `deny` for a deny, `submitted` for an answer or a pick. When it has not come, a
+  fresh attach that no longer lists the prompt agrees too. A forged `prompt_closed` alone
+  cannot make a done line: Hermes's answer to the call is needed as well.
+- One question of several asked together: Hermes answers `ok` with the questions still
+  unanswered (`gateway/session_clarify_lock.py`), and a fresh attach right after the lock must
+  show the answer saved under the batch's `answers`. The line then says saved and names, by
+  their numbers, the questions the session still waits on. Hermes hands the session the
+  answers only when every question is locked, so the done line is for the answer that completes
+  the batch, confirmed as an answer is.
+- A stop: no interrupt is sent to a session whose attach shows no running turn (`running`
+  false), or does not say. Hermes's gateway answers an interrupt with the session's handle for
+  the same generation, and refuses a stale one (`gateway/session_controls.py`, `interrupt`;
+  `gateway/session_authority.py`, `interrupt`; Hermes's TUI server answers `interrupted` or
+  `not_interrupted`, and both are read). The look is a later attach, after each of seven pauses
+  over 10 seconds, showing the session no longer running that turn (`running` false, or another
+  admission started under `pending`).
+
+`Done: approved once.` says Hermes took the approval, never that the command ran: the session
+runs it, or its guard or another check stops it, after the reply.
+
+| Reply | What it confirms |
+|---|---|
+| `Done: answered.`, `Done: approved once.`, `Done: denied.`, `Done: stopped.` | Hermes took the action and the look agreed |
+| `Done after a retry: answered.` (and `approved once.`, `denied.`, `stopped.`) | the same, after a retry |
+| `Saved: your answer to question 3. The session still waits on questions 4 and 5.` (`Saved after a retry:` after one) | Hermes took the lock and a fresh attach showed the answer saved |
+| `The gateway at the Mac could not be reached after 3 tries, so nothing was sent.` | no action call went out, after three attempts |
+| `Your answer to question 3 was sent, but the session did not confirm it. Check the session at the Mac.` (`Your pick for question 3`, `Approve once for approval 4`, `Deny for approval 4`, `A stop for session 2`; `was sent twice` after a retry) | the call went out and nothing afterwards agreed: an answer Hermes did not answer, a look that still lists the prompt, a turn still running after the wait, or a look that failed |
+| `That prompt was answered another way, so your reply did not settle it.` | the session reported an answer other than the one sent (`once`, `session`, `always`, `deny` or `submitted`) |
+| `That prompt timed out before your reply settled it.` | the session reported `timeout` or `timed_out` |
+| `That prompt ended when its turn stopped, before your reply settled it.` | the session reported `cancelled` |
+| `That prompt ended without an answer, before your reply settled it.` | the session reported any other word (`notify_failed`, `undelivered`, `error`, `unknown`, a `transport_` failure) |
+| `That session has no running turn, so nothing was stopped.` | the attach showed no running turn; no interrupt was sent |
+| `That session did not show whether a turn is running, so nothing was stopped.` | the gateway answered the attach, which did not say whether a turn runs or under which generation, on each of three tries; no interrupt was sent |
+| `That session did not take the stop, so nothing was stopped.` | Hermes answered the interrupt that it did not take it |
+| `That prompt is not open, so nothing was sent.` | the attach no longer listed the prompt, or Hermes answered `already_resolved` or `expired`: the answer did not land |
+| `Something went wrong handling that, so it may or may not have reached the session. Check the session at the Mac.` | nothing: an unexpected failure, which may have come after the call went out |
+
+The outcome words, read in Hermes's source at v0.23.1 and at v0.23.6: the hook fires once with
+`outcome`, `error` when none was set (`tools/human_input_hooks.py:72`;
+`approval/human_input_hooks.py:72` at v0.23.6). An approval in a session the gateway hosts ends
+with its choice (`once`, `session`, `always`, `deny`), `cancelled` or `timeout`
+(`tools/approval_gateway_wait.py:123-127`, `_hook_choice`, set at `:295`; `notify_failed` at
+`:277`; `approval/gateway_wait.py:130-134`, `:306`, `:288` at v0.23.6); outside the gateway, the
+choice or `transport_<failure>` (`tools/approval_prompt.py:52`, `:251`; `approval/prompt.py`,
+the same lines, at v0.23.6). A question ends `submitted`, `cancelled`, `timed_out` or
+`undelivered` (`tools/clarify_tool.py:147`, `:150` for `error`;
+`gateway/run_turn_runner.py:614`, `:625`, `:632`, at v0.23.6 `:693`, `:704`, `:711`;
+`gateway/session_clarify_batch.py:25-41` and `gateway/session_finite.py:24`, the same at
+v0.23.6).
+
+Retries, each bounded:
+
+- A failure before any action call went out (no gateway found, no connection, a failed attach)
+  is retried, the whole attempt, three times in all, after pauses of half a second and one
+  second.
+- A failure after the call went out (a timeout, a dropped connection, an error) leaves the state
+  unknown. A fresh attach comes first. An answer or approval still open under the same id is
+  sent the same answer once more: Hermes binds it to the prompt's id and answers
+  `already_resolved` if the first one landed, so it cannot land twice. A prompt no longer open
+  is settled by the session's report, if it came: another ending gets its line, and anything
+  else, a report matching what was sent included (it cannot say whose answer landed), is not
+  confirmed.
+- A stop is sent once more only when the fresh attach shows the same generation and the same
+  running turn (its admission id under `pending`), and the client checks that again on its own
+  attach before sending; a session that has moved to another turn is never interrupted by a
+  retry.
+- A second text for a prompt, or a second stop for a session, while the first is still being
+  carried out is refused with its own line, and nothing is sent.
+- The reply is sent once. It is sent again, up to three sends a second apart, only when imsg
+  reports it never started; a send that may have gone out is not repeated. A reply that could
+  not be sent is logged by its outcome's word.
+
+The listener keeps each session's report for its prompt, at most 64 at a time, oldest dropped
+first, in memory, and logs the report's word beside the event's kind (`took a session event:
+prompt_closed (submitted)`). What is logged is an outcome's word, never a question, a command, an answer, a
+label, a session id or a handle.
+
 ## What is not proven
 
 Read in Hermes's source (v0.23.1 here, v0.23.6 upstream) and tested against a stand-in
 gateway, never run against a real one:
 
-- that a client attached by the plugin can answer an approval that another client's session
-  is waiting on (a batch question it can: see below); no approval has been seen live, of
-  either kind: one the guard was unsure about, or one it refused and put to a person as a
-  one-time override;
-- that a refused command reaches the attach with `choices` of `once` and `deny` alone, and one
-  the guard was unsure about with `session` among them (read in source, and Hermes's own
-  `register` run in a test, never seen on a live gateway);
-- that the ticket can be asked for from inside the gateway's own process, by the texting
-  profile's plugin, for another profile, without blocking the gateway;
+- an approval approved by text (a deny was: see below), and a command the guard refused
+  reaching the attach with `choices` of `once` and `deny` alone, with one the guard was unsure
+  about carrying `session` among them;
+- the confirm stage ([What each reply confirms](#what-each-reply-confirms)), none of which has
+  run against a real gateway: that the session's report carries the words read in source
+  (`once`, `deny`, `submitted`), that the attach's `running` and `pending` say what a turn is
+  doing, that a batch's `answers` shows a saved answer, and every retry;
 - that the plugin's attach, closed when it is done, never leaves a session without a viewer
   to be closed (Hermes arms its orphan close when the last viewer drops);
 - that the gateway has recorded a prompt, or listed a batch request, within 10 seconds of
-  the hook the asking plugin posts from (read in source; the wait's length is a choice, not a
-  measurement);
-- that the plugin's client does from inside the gateway's process what it did from a
-  process of its own (below), and that a batch of several questions settles on its last
-  lock (one question was tried);
+  the hook the asking plugin posts from (it had each time in the trial below; the wait's
+  length is a choice, not a measurement);
+- that a batch of several questions settles on its last lock (one question at a time was
+  tried);
 - that a clarify call with several questions on a surface that asks them one at a time
   (pending controls, not a batch) has only its first question on the gateway when the event
   arrives: only that one is texted;
 - that a pick from a pending card reaches a real session with `clarify.respond`, or a
-  multi-select pick (a batch question's pick did: see below), and that the choice a pick
-  names is the one listed at that place on the card at the Mac;
-- that `/text on words` and `/text on` typed again in a real session reach the listener and
-  change its mode while a question is open, and that a re-switch the listener does not take
-  drops the session there;
-- the `imessage-questions` half: that `/text` reaches a session the gateway hosts with the
-  session's id (read in Hermes's source, never typed in a real session), that Hermes fires
-  the human-input hooks for every prompt such a session opens, with that same id, and that
-  `on_session_finalize` reaches the plugin when such a session closes.
+  multi-select pick;
+- that `/text on` or `/text on words` typed again while a question is open changes the mode
+  at the listener, and that a re-switch the listener does not take drops the session there;
+- that `on_session_finalize` reaches the plugin when a switched-on session closes.
 
-Each is settled by one live trial at the Mac, which Issue #36 keeps as its own step.
+Each is settled by a live trial at the Mac, which Issue #36 keeps as its own step.
 
 ## What was seen live
 
@@ -448,3 +557,28 @@ session's two-choice question through the plugin's own pick (`LockChoice`). Herm
 `ok`, the card closed on its own, and the session named one of its two choices as his
 answer. Which of the two was listed second on the card he could not say, and the script
 prints no choice.
+
+On 2026-12-09 the build at `9b7c074` went live on Zack's Mac (Hermes v0.23.1) with session
+control on, and he ran it from his phone against a throwaway CLI session, the plugin acting
+from inside the gateway's own process:
+
+- `/text` alone answered with the session's state, and `/text on`, `/text on words` and
+  `/text off` were each taken by the listener.
+- A question with two choices was texted when it opened, numbered, its choices numbered. `/s`
+  listed the session and the question. `/s 1 1` got `Done: answered.`, the card closed on its
+  own, and the session named the choice the text had listed first. The session's tab kept its
+  attention mark until he opened it.
+- In the choices-only session, words got the choices-only line and nothing was sent. In the
+  session switched on for words, an answer in words reached the session as typed.
+- `/s stop 1` ended a running `sleep 300` after 3.8 seconds, with exit status 130.
+- With his approval mode set to manual for the trial, a recursive delete raised a card and
+  its text. `/s N no` got `Done: denied.`; Hermes's log showed the wait ending with `deny` 26
+  seconds after the card opened, and the command was blocked. The classic CLI kept the card
+  on screen until the approvals timeout, 300 seconds, and showed the session's reply only
+  then. That is Hermes's display, and this plugin cannot take the card down. No approval was
+  approved by text.
+
+The replies in that trial came from the build before
+[What each reply confirms](#what-each-reply-confirms): the stop's line was sent without
+reading Hermes's answer. Zack's rulings on the order of a reply, made during the trial, are
+what that section builds.

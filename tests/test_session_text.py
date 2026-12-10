@@ -159,15 +159,67 @@ class FixedLinesTest(unittest.TestCase):
                          "An approval takes yes or no, so nothing was sent.")
         self.assertEqual(session_text.SESSION_NOT_LISTED_TEXT, "That session is not on the list, so nothing was stopped.")
         self.assertEqual(session_text.GATEWAY_FAILED_TEXT,
-                         "The gateway at the Mac could not be reached or refused, so nothing was done.")
+                         "The gateway at the Mac could not be reached after 3 tries, so nothing was sent.")
         self.assertEqual(session_text.ANSWERED_TEXT, "Done: answered.")
         self.assertEqual(session_text.APPROVED_TEXT, "Done: approved once.")
         self.assertEqual(session_text.DENIED_TEXT, "Done: denied.")
         self.assertEqual(session_text.STOPPED_TEXT, "Done: stopped.")
 
+    def test_the_lines_that_report_what_was_confirmed_or_not(self):
+        self.assertEqual(session_text.ANSWER_TOO_LONG_TEXT,
+                         "That answer is longer than 1,000 characters, so nothing was sent.")
+        self.assertEqual(session_text.ANSWERED_AFTER_RETRY_TEXT, "Done after a retry: answered.")
+        self.assertEqual(session_text.APPROVED_AFTER_RETRY_TEXT, "Done after a retry: approved once.")
+        self.assertEqual(session_text.DENIED_AFTER_RETRY_TEXT, "Done after a retry: denied.")
+        self.assertEqual(session_text.STOPPED_AFTER_RETRY_TEXT, "Done after a retry: stopped.")
+        self.assertEqual(session_text.ENDED_ANSWERED_TEXT,
+                         "That prompt was answered another way, so your reply did not settle it.")
+        self.assertEqual(session_text.ENDED_TIMED_OUT_TEXT, "That prompt timed out before your reply settled it.")
+        self.assertEqual(session_text.ENDED_CANCELLED_TEXT,
+                         "That prompt ended when its turn stopped, before your reply settled it.")
+        self.assertEqual(session_text.ENDED_WITHOUT_ANSWER_TEXT,
+                         "That prompt ended without an answer, before your reply settled it.")
+        self.assertEqual(session_text.NOTHING_TO_STOP_TEXT, "That session has no running turn, so nothing was stopped.")
+        self.assertEqual(session_text.STOP_NOT_TAKEN_TEXT, "That session did not take the stop, so nothing was stopped.")
+        self.assertEqual(session_text.PROMPT_IN_FLIGHT_TEXT, "That prompt is already being answered, so nothing was sent.")
+        self.assertEqual(session_text.STOP_IN_FLIGHT_TEXT, "That session is already being stopped, so nothing was sent.")
+        self.assertEqual(session_text.UNSURE_TEXT,
+                         "Something went wrong handling that, so it may or may not have reached the session. "
+                         "Check the session at the Mac.")
+
+    def test_the_composed_lines_for_saved_and_not_confirmed(self):
+        self.assertEqual(session_text.compose_saved(3, (4,), retried=False),
+                         "Saved: your answer to question 3. The session still waits on question 4.")
+        self.assertEqual(session_text.compose_saved(3, (4, 5), retried=True),
+                         "Saved after a retry: your answer to question 3. The session still waits on questions 4 and 5.")
+        self.assertEqual(session_text.compose_saved(3, (), retried=False),
+                         "Saved: your answer to question 3. The session still waits on the rest of that batch.")
+        self.assertEqual(session_text.waiting_names((6, 7, 8)), "questions 6, 7 and 8")
+        for sent, opening in (("answer", "Your answer to question 3"), ("pick", "Your pick for question 3"),
+                              ("approve", "Approve once for approval 3"), ("deny", "Deny for approval 3"),
+                              ("stop", "A stop for session 3")):
+            with self.subTest(sent=sent):
+                self.assertEqual(session_text.compose_not_confirmed(sent, 3, retried=False),
+                                 f"{opening} was sent, but the session did not confirm it. Check the session at the Mac.")
+                self.assertTrue(session_text.compose_not_confirmed(sent, 3, retried=True).startswith(
+                    f"{opening} was sent twice, but"))
+
+    def test_the_done_lines_are_composed_only_from_a_confirmation(self):
+        confirm = plugin_module("session_confirm")
+        done = {session_text.compose_settled(confirm.Confirmed(kind), 1)
+                for kind in confirm.DoneKind} | {session_text.compose_settled(confirm.Confirmed(kind, retried=True), 1)
+                                                 for kind in confirm.DoneKind}
+        self.assertEqual(len(done), 8)
+        self.assertTrue(all(line.startswith("Done") for line in done))
+        others = [confirm.Saved(("q1",)), confirm.EndedAnotherWay("once"), confirm.NotConfirmed(confirm.SentKind.STOP),
+                  *(confirm.NothingDone(reason, "OSError") for reason in confirm.NothingDoneReason)]
+        for settled in others:
+            with self.subTest(settled=settled):
+                self.assertNotIn("Done", session_text.compose_settled(settled, 1, (2,)))
+
     def test_no_text_carries_markdown(self):
-        lines = [value for name, value in vars(session_text).items() if name.endswith("_TEXT")]
-        self.assertEqual(len(lines), 14)
+        lines = [value for name, value in vars(session_text).items() if name.endswith(("_TEXT", "_TEMPLATE"))]
+        self.assertEqual(len(lines), 31)
         for line in lines:
             for mark in ("*", "_", "`", "#", "[", "<", "\n"):
                 with self.subTest(line=line, mark=mark):

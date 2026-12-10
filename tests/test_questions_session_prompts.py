@@ -186,8 +186,30 @@ class SessionHooksTest(unittest.TestCase):
         self.resolved()
         self.worker.run_all()
         self.assertEqual([event["event"] for event in self.events()], ["prompt_opened", "prompt_closed"])
-        self.assertEqual(self.events()[1], {"event": "prompt_closed", "session_id": SESSION_ID, "request_id": REQUEST_ID})
+        self.assertEqual(self.events()[1], {"event": "prompt_closed", "session_id": SESSION_ID, "request_id": REQUEST_ID,
+                                            "outcome": "submitted"})
         self.assertIs(self.events_posted[1][0], self.switched_on_settings)
+
+    def test_the_close_carries_the_hooks_outcome_as_a_bounded_word(self):
+        for word in ("once", "deny", "timeout", "cancelled", "timed_out", "transport_unreachable", "a" * 40):
+            with self.subTest(word=word):
+                self.events_posted.clear()
+                self.request()
+                self.resolved(outcome=word)
+                self.worker.run_all()
+                self.assertEqual(self.events()[1]["outcome"], word)
+
+    def test_any_other_outcome_is_posted_as_unknown(self):
+        for value in ("", "Timeout", " once", "once\n", "a" * 41, "d\u00e9j\u00e0", None, 7, ["once"], ...):
+            with self.subTest(value=value):
+                self.events_posted.clear()
+                self.request()
+                if value is ...:
+                    self.hooks.on_human_input_resolved(kind="clarify", request_id=REQUEST_ID, session_id=SESSION_ID)
+                else:
+                    self.resolved(outcome=value)
+                self.worker.run_all()
+                self.assertEqual(self.events()[1]["outcome"], "unknown")
 
     def test_a_close_while_the_open_is_still_waiting_to_be_posted_goes_behind_it(self):
         self.request()

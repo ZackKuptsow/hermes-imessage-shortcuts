@@ -132,6 +132,16 @@ default ([session-commands.md](session-commands.md)):
   redacts only while the profile's `security.redact_secrets` is on, so the listener passes
   each question and choice through Hermes's own redaction forced on, as Hermes's human-input
   hooks do for a plugin, and texts nothing when that fails.
+- A text's hidden characters (control and format characters, the variation-selector
+  supplement) are stripped before the command is read, so none reaches a session in an answer
+  or decides how a text is parsed, and a words answer over 1,000 characters is refused whole.
+- The reply says only what was confirmed: a done line needs Hermes's own answer that it took
+  the action and a look at the session afterwards that agrees, and every other ending has a
+  line saying what was sent, retried or unsure, never one implying it ran
+  ([session-commands.md](session-commands.md#what-each-reply-confirms)). The session's report
+  of how a wait ended comes from the asking profile as a bounded word, so a forged report alone
+  cannot make a done line. A retry sends an answer again only to the same prompt id, which
+  Hermes lets settle once, and a stop only to the same turn.
 - The phone is the guard, as it is for every text. Under Hermes's `smart` approval mode a
   guardian model runs a flagged command it judges safe without asking anyone, so what a text
   answers can lead to commands no person is asked about; a person is asked only when it is

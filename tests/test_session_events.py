@@ -40,6 +40,24 @@ class ParseSessionEventTest(unittest.TestCase):
     def test_a_session_on_with_no_answers_field_takes_choices_only(self):
         self.assertIs(inbound.parse_session_event(body("session_on")).answers, session_board.AnswerMode.CHOICES)
 
+    def test_a_prompt_closed_carries_the_sessions_outcome_word_when_it_has_one(self):
+        self.assertEqual(inbound.parse_session_event(body("prompt_closed")).outcome, "")
+        for word in ("submitted", "once", "deny", "timeout", "timed_out", "transport_unreachable", "unknown", "a" * 40):
+            with self.subTest(word=word):
+                self.assertEqual(inbound.parse_session_event(body("prompt_closed", outcome=word)),
+                                 inbound.PromptClosed(session_id="local-one", request_id="request-a", outcome=word))
+
+    def test_a_malformed_outcome_is_refused_without_quoting_it(self):
+        for value in ("", "Timeout", " once", "once!", "a" * 41, "d\u00e9j\u00e0", "once\n", None, 1, True, ["once"]):
+            with self.subTest(value=value), self.assertRaises(inbound.MalformedMessageError) as refused:
+                inbound.parse_session_event(body("prompt_closed", outcome=value))
+            self.assertIn("'outcome'", str(refused.exception))
+            self.assertNotIn("Timeout", str(refused.exception))
+
+    def test_the_outcome_field_of_any_other_event_is_ignored(self):
+        self.assertEqual(inbound.parse_session_event(body("session_off", outcome="Not A Word")),
+                         inbound.SessionOff(session_id="local-one"))
+
     def test_a_session_on_names_choices_or_words_and_nothing_else(self):
         self.assertIs(inbound.parse_session_event(body("session_on", answers="choices")).answers,
                       session_board.AnswerMode.CHOICES)

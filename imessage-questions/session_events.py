@@ -7,18 +7,30 @@ text may answer its questions with, typed at the Mac and never by text.
 
 from __future__ import annotations
 
+import re
+
 # `/text on`: a text may only pick one of a question's choices. `/text on words`: words too.
 ANSWERS_CHOICES = "choices"
 ANSWERS_WORDS = "words"
+# A `prompt_closed`'s outcome: Hermes's word for how the wait ended, when it is one this bounded
+# shape; anything else is posted as UNKNOWN_OUTCOME (the listener refuses any other shape).
+OUTCOME_PATTERN = re.compile(r"[a-z_]{1,40}")
+UNKNOWN_OUTCOME = "unknown"
 
 # Hermes's kind of a wait on a person -> the listener's kind of prompt. Only these two are
 # posted: a sudo password, a secret or a vault prompt stays on the Mac.
 PROMPT_KINDS = {"approval": "approval", "clarify": "question"}
 
 
-def prompt_closed(session_id: str, request_id: str) -> dict[str, str]:
-    """A prompt's wait ended, however it ended."""
-    return {"event": "prompt_closed", "request_id": request_id, "session_id": session_id}
+def bounded_outcome(outcome: object) -> str:
+    """*outcome* when it is a bounded word (OUTCOME_PATTERN), else UNKNOWN_OUTCOME."""
+    return outcome if isinstance(outcome, str) and OUTCOME_PATTERN.fullmatch(outcome) else UNKNOWN_OUTCOME
+
+
+def prompt_closed(session_id: str, request_id: str, outcome: object) -> dict[str, str]:
+    """A prompt's wait ended, however it ended: Hermes's `outcome` for it, as a bounded word."""
+    return {"event": "prompt_closed", "outcome": bounded_outcome(outcome), "request_id": request_id,
+            "session_id": session_id}
 
 
 def prompt_opened(session_id: str, request_id: str, kind: str, text: str) -> dict[str, str]:
