@@ -282,9 +282,16 @@ class AdapterTest(AdapterHarness):
             self.adapter_module.read_startup_settings()
 
     def test_start_is_refused_while_hermess_resolver_would_add_a_toolset_the_saved_list_never_names(self):
+        # The resolver reads the set from the module that defines it: `tools.toolsets` since Hermes
+        # v1.0.7, `hermes_cli.tools_config` before.
         from hermes_cli import tools_config
+        try:
+            from tools import toolsets
+        except ImportError:
+            toolsets = None
+        holder = toolsets if hasattr(toolsets, "_RECENTLY_SHIPPED_TOOLSETS") else tools_config
 
-        with mock.patch.object(tools_config, "_RECENTLY_SHIPPED_TOOLSETS", frozenset({"web"})), \
+        with mock.patch.object(holder, "_RECENTLY_SHIPPED_TOOLSETS", frozenset({"web"})), \
                 self.assertRaisesRegex(self.adapter_module.StartupRefusedError, "Hermes resolves web"):
             self.adapter_module.read_startup_settings()
 
