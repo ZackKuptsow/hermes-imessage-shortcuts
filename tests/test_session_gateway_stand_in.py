@@ -701,7 +701,9 @@ class HermesNamesTest(unittest.TestCase):
         self.assertEqual(client_module.HERMES_BATCH_METHOD, "clarify")
         requests = self.source("gateway.session_server_requests")
         self.assertIn('return [{"id": rid, "method": p.method,', requests)
-        self.assertIn('pending = _Pending(session_id, qids, events, method, {"session_id": session_id, **params}, replay)',
+        # The line's end is left open: Hermes v1.0.7 adds a `target` after `replay`, for a request sent to one
+        # device. A clarify batch passes none, and its params are built the same way.
+        self.assertIn('pending = _Pending(session_id, qids, events, method, {"session_id": session_id, **params}, replay',
                       requests)
         self.assertIn("'open_requests': open_requests(", self.source("gateway.session_controls"))
 
